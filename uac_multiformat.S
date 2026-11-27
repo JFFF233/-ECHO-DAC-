@@ -35,6 +35,8 @@
 .equ PACKED_192,       __PACKED_192__
 .equ PCM_32,           __PCM_32__
 .equ HOST_VOLUME,      __HOST_VOLUME__
+.equ RATE_441,         __RATE_441__
+.equ STABLE_AUDIO,     __STABLE_AUDIO__
 .if REVISED
 .equ RING,            0x03024ce8
 .equ RX_DROPPED,       32
@@ -52,6 +54,12 @@
 .if RATE_192
 .equ HOST_ALTERNATE,   29
 .endif
+.if RATE_441
+.equ CLOCK_RATES,      __CLOCK_RATES__
+.equ HS_PACKET_LIMITS, __HS_PACKET_LIMITS_ADDR__
+.equ CLOCK_RATE_COUNT, __CLOCK_RATE_COUNT__
+.equ CLOCK_RANGE_LEN,  2 + CLOCK_RATE_COUNT * 12
+.endif
 .endif
 
 .if DIAGNOSTICS
@@ -63,7 +71,10 @@
 .equ DIAG_MAX,         16
 .equ DIAG_READY,       20
 .equ DIAG_DMA,         24
-.if PCM_32
+.if RATE_441
+.equ DIAG_MODE_BITS,   5
+.equ DIAG_CLOCK_SHIFT, 10
+.elseif PCM_32
 .equ DIAG_MODE_BITS,   4
 .equ DIAG_CLOCK_SHIFT, 8
 .else
@@ -356,15 +367,29 @@ arm_endpoint:
 .if HIGH_SPEED && !RATE_192
     beq  arm_endpoint_high
 .endif
+.if RATE_441
+    push {r2, r3, r4, lr}
+    mov.w r3, #0x09000000
+    strd r3, r2, [sp]
+    movs r0, #2
+    mov  r1, sp
+    bl   0x0307eb00
+    pop  {r2, r3, r4, pc}
+.else
     adds r1, #8
     movs r0, #2
     b.w  0x0307eb00
+.endif
 no_endpoint:
     bx   lr
 
 .if RATE_192
 arm_high_speed_alternate:
+.if RATE_441
+    ldr  r1, =HS_PACKET_LIMITS
+.else
     adr  r1, high_speed_packet_limits
+.endif
     ldrh r2, [r1, r0, lsl #1]
     ldr  r3, =PACKET_SIZE
     strh r2, [r3]
@@ -378,6 +403,27 @@ no_high_speed_endpoint:
 high_speed_mode:
     cbz  r0, high_speed_mode_done
     ldrb r2, [r1, #RATE_OFFSET]
+.if RATE_441
+    cmp  r0, #5
+    beq  high_speed_32_mode
+    cmp  r0, #2
+    bhi  high_speed_bit_code
+    cmp  r2, #4
+    itt  hs
+    movhs r0, #0
+    bxhs lr
+high_speed_bit_code:
+    subs r0, #1
+    and  r0, r0, #1
+    adds r0, #1
+    b    high_speed_pack_mode
+high_speed_32_mode:
+    movs r0, #3
+high_speed_pack_mode:
+    orr.w r0, r2, r0, lsl #3
+high_speed_mode_done:
+    bx   lr
+.else
 .if PCM_32
     cmp  r0, #5
     bne  high_speed_legacy_mode
@@ -399,6 +445,7 @@ high_speed_mode_index:
     adds r0, r0, r2
 high_speed_mode_done:
     bx   lr
+.endif
 .endif
 
 .if HIGH_SPEED
@@ -592,6 +639,26 @@ packet_read:
 .endif
     ldr  r5, =STREAM
     ldr  r8, [r5, #REQUESTED]
+.if RATE_441
+    uxtb r3, r8
+    cmp  r3, #0
+    beq  discard_packet
+    ldr  r0, =USB_CLASS
+    ldrb r0, [r0]
+    cmp  r0, #3
+    bne  size_full_speed
+    lsrs r4, r3, #3
+    adds r4, #1
+    lsls r4, #3
+    ldr  r0, =PACKET_SIZE
+    ldrh r2, [r0]
+    b    unpack_packet
+size_full_speed:
+    ldr  r0, =MODES
+    add.w r3, r0, r3, lsl #MODE_SHIFT
+    ldrh r2, [r3, #4]
+    ldrb r4, [r3, #7]
+.else
 .if PACKED_192
     uxtb r4, r8
     mov  r3, r4
@@ -626,6 +693,7 @@ size_full_speed:
     ldrh r2, [r3, #4]
 .if REVISED
     beq  unpack_packet
+.endif
 .endif
 .endif
     ldr  r0, =USB
@@ -664,6 +732,25 @@ unpack_packet:
     ldr  r1, [r5, #APPLIED]
     cmp  r1, r8
     bne  discard_packet
+.if RATE_441
+    lsrs r1, r4, #2
+    udiv r7, r7, r1
+    cbz  r7, discard_packet
+    cmp  r4, #16
+    beq  expand_pcm
+    lsls r7, #3
+    b    samples_ready
+expand_pcm:
+    sub  sp, #8
+    str  r7, [sp]
+    lsls r7, #3
+    ldr  r0, [r6, #0x4c]
+    mov  r1, sp
+    mov  r2, r4
+    bl   0x0306613c
+    add  sp, #8
+samples_ready:
+.else
     ldrb r1, [r3, #6]
     udiv r7, r7, r1
     cbz  r7, discard_packet
@@ -688,6 +775,7 @@ expand_pcm:
     add  sp, #8
 .if PACKED_192
 samples_ready:
+.endif
 .endif
 .if DIAGNOSTICS
     bl   diag_ready
@@ -778,6 +866,46 @@ monitor_audio:
     cmp  r0, #1
     bne  check_resume
     bl   0x0307fe14
+.if STABLE_AUDIO
+    cmp.w r0, #0x1000
+    bhs  monitor_done
+    movs r0, #3
+    strb r0, [r4]
+    movs r0, #4
+    strh r0, [r4, #6]
+    movs r0, #3
+    strh r0, [r4, #8]
+    movs r0, #0
+    bl   0x0306138a
+    b    monitor_done
+check_resume:
+    cmp  r0, #3
+    bne  check_paused
+    movs r0, #5
+    bl   0x03055ebc
+    cbnz r0, monitor_done
+    // Discard the pre-pause audio tail once DMA is idle so pressing Play
+    // never replays stale samples from before the pause.
+    mrs  r2, primask
+    cpsid i
+    movs r0, #0
+    str  r0, [r4, #0x14]
+    str  r0, [r4, #0x18]
+    str  r0, [r4, #0x1c]
+    movs r0, #2
+    strb r0, [r4]
+    msr  primask, r2
+    b    monitor_done
+check_paused:
+    cmp  r0, #2
+    bne  monitor_done
+    bl   0x0307fe14
+    cmp.w r0, #0x4800
+    bls  monitor_done
+    movs r0, #1
+    strb r0, [r4]
+    bl   0x030803f0
+.else
     cmp.w r0, #0x3000
     bhs  monitor_done
     movs r0, #2
@@ -799,6 +927,7 @@ check_resume:
     movs r0, #1
     strb r0, [r4]
     bl   0x030803f0
+.endif
 monitor_done:
     movs r0, #0
     pop  {r4, pc}
@@ -812,6 +941,34 @@ skip_monitor:
 initialise_pcm:
     ldr  r0, =STREAM
     ldrb r1, [r0, #APPLIED]
+.if RATE_441
+    ldr  r0, =USB_CLASS
+    ldrb r0, [r0]
+    cmp  r0, #3
+    bne  initialise_pcm_fs
+    and  r2, r1, #7
+    ldr  r0, =CLOCK_RATES
+    ldr  r2, [r0, r2, lsl #2]
+    lsrs r1, r1, #3
+    adds r1, #1
+    lsls r1, #3
+    b    initialise_pcm_apply
+initialise_pcm_fs:
+    ldr  r0, =MODES
+    add.w r0, r0, r1, lsl #MODE_SHIFT
+    ldr  r2, [r0]
+    ldrb r1, [r0, #7]
+initialise_pcm_apply:
+    lsls r3, r2, #3
+    ldr  r0, =PCM_INFO
+    strd r2, r3, [r0, #8]
+    ldr  r3, =176400
+    cmp  r2, r3
+    ittt hs
+    ldrhs r2, =STATE
+    movhs.w r3, #1024
+    strhs r3, [r2, #0x40]
+.else
 .if HIGH_SPEED
     ldr  r0, =USB_CLASS
     ldrb r0, [r0]
@@ -841,6 +998,7 @@ initialise_pcm:
     ldreq r2, =STATE
     moveq.w r3, #1024
     streq r3, [r2, #0x40]
+.endif
 .endif
     movs r2, #2
     str  r2, [r0, #0x10]
@@ -956,16 +1114,50 @@ get_clock_rate:
     bne.w reject_setup
     ldr  r3, =STREAM
     ldrb r3, [r3, #RATE_OFFSET]
+.if RATE_441
+    ldr  r1, =CLOCK_RATES
+    add.w r1, r1, r3, lsl #2
+.else
     adr  r1, clock_rates
     add.w r1, r1, r3, lsl #1
+.endif
     movs r2, #4
     b    send_control
 clock_range_reply:
+.if RATE_441
+    // Populate the stock EP0 transfer buffer and send via USBStartEp0Xfer
+    // so both single-packet (62 B) and multi-packet (74 B) replies work.
+    push {r4, r5, r6, lr}
+    ldrh r4, [r0, #6]
+    cmp  r4, #CLOCK_RANGE_LEN
+    it   hi
+    movhi r4, #CLOCK_RANGE_LEN
+    bl   0x0307f236
+    strh r4, [r0]
+    movs r1, #1
+    strb r1, [r0, #12]
+    ldr  r1, [r0, #4]
+    movs r2, #CLOCK_RATE_COUNT
+    strh r2, [r1], #2
+    ldr  r3, =CLOCK_RATES
+    movs r5, #0
+fill_clock_range:
+    ldr  r6, [r3], #4
+    str  r6, [r1], #4
+    str  r6, [r1], #4
+    str  r5, [r1], #4
+    subs r2, #1
+    bne  fill_clock_range
+    bl   0x0307ee00
+    movs r0, #0
+    pop  {r4, r5, r6, pc}
+.else
     adr  r1, clock_range
 .if RATE_192
     movs r2, #38
 .else
     movs r2, #26
+.endif
 .endif
 send_control:
     ldrh r0, [r0, #6]
@@ -982,6 +1174,18 @@ clock_set_complete:
     bl   0x0307f236
     ldr  r0, [r0, #4]
     ldr  r0, [r0]
+.if RATE_441
+    ldr  r1, =CLOCK_RATES
+    movs r2, #0
+find_clock_rate:
+    ldr  r3, [r1, r2, lsl #2]
+    cmp  r0, r3
+    beq  publish_clock_rate
+    adds r2, #1
+    cmp  r2, #CLOCK_RATE_COUNT
+    blo  find_clock_rate
+    b    clock_unchanged
+.else
     movw r1, #48000
     movs r2, #0
     cmp  r0, r1
@@ -999,6 +1203,7 @@ clock_set_complete:
     cmp  r0, r1
     bne  clock_unchanged
     movs r2, #2
+.endif
 .endif
 publish_clock_rate:
     ldr  r1, =STREAM
@@ -1033,6 +1238,7 @@ hs_qualifier:
     .byte 10, 6, 0, 2, 0xef, 2, 1, 64, 1, 0, 0, 0
 clock_valid:
     .word 1
+.if !RATE_441
 clock_rates:
     .word 48000, 96000
 .if RATE_192
@@ -1050,23 +1256,30 @@ clock_range:
     .short 0
 .endif
 .endif
+.endif
 
 elapsed_ms:
     ldr  r0, =STATE
     ldr  r0, [r0, #0x44]
     ldr  r1, =PCM_INFO
     ldr  r1, [r1, #8]
-.if RATE_192
+.if RATE_441
+    movs r2, #100
+    udiv r1, r1, r2
+    udiv r0, r0, r1
+    add.w r0, r0, r0, lsl #2
+.elseif RATE_192
     movw r2, #500
     udiv r1, r1, r2
+    udiv r0, r0, r1
 .else
     movw r2, #48000
     cmp  r1, r2
     ite  hi
     movhi r1, #192
     movls r1, #96
-.endif
     udiv r0, r0, r1
+.endif
     bx   lr
 
 dma_start_gate:
@@ -1079,6 +1292,24 @@ dma_start_gate:
     bne  skip_dma_start
     uxtb r0, r0
     cbz  r0, skip_dma_start
+.if STABLE_AUDIO
+    // Re-center the ring at 50% (0x4800) after PLL/DAC setup settle so high
+    // sample rates never begin playback pinned near ring overflow.
+    mrs  r2, primask
+    cpsid i
+    ldrd r0, r1, [r5, #0x14]
+    subs r3, r0, r1
+    it   mi
+    addmi.w r3, r3, #0x9000
+    cmp.w r3, #0x4800
+    bls  ring_centered
+    sub.w r1, r0, #0x4800
+    it   mi
+    addmi.w r1, r1, #0x9000
+    str  r1, [r5, #0x18]
+ring_centered:
+    msr  primask, r2
+.endif
 .if DMA_PIPELINE
     push {r4, lr}
     bl   prime_dma
@@ -1104,7 +1335,11 @@ prepare_dma:
     ldr  r6, [r4, #0x40]
     lsls r6, #2
     mov  r1, r6
+.if STABLE_AUDIO
+    bl   read_ring_adaptive
+.else
     bl   0x0307fe2e
+.endif
     subs r1, r6, r0
 .else
     mov.w r1, #0x800
@@ -1123,18 +1358,29 @@ prepared_block:
 prime_dma:
     ldr  r0, =PCM_INFO
     ldr  r0, [r0, #8]
+.if RATE_441
+    movw r1, #48000
+    cmp  r0, r1
+    bhi  prepare_dma
+.else
     ldr  r1, =96000
     cmp  r0, r1
 .if RATE_192
     bhs  prepare_dma
 .else
     beq  prepare_dma
+.endif
 .endif
     bx   lr
 
 prime_recovery:
     ldr  r0, =PCM_INFO
     ldr  r0, [r0, #8]
+.if RATE_441
+    movw r1, #48000
+    cmp  r0, r1
+    bhi  prepare_dma
+.else
     ldr  r1, =96000
     cmp  r0, r1
 .if RATE_192
@@ -1142,17 +1388,24 @@ prime_recovery:
 .else
     beq  prepare_dma
 .endif
+.endif
     b.w  0x0307fe6e
 
 dma_complete:
     ldr  r0, =PCM_INFO
     ldr  r0, [r0, #8]
+.if RATE_441
+    movw r1, #48000
+    cmp  r0, r1
+    bhi  dma_complete_high_rate
+.else
     ldr  r1, =96000
     cmp  r0, r1
 .if RATE_192
     bhs  dma_complete_high_rate
 .else
     beq  dma_complete_high_rate
+.endif
 .endif
     push {r4, lr}
     sub  sp, #8
@@ -1201,7 +1454,11 @@ fill_dma:
     add.w r5, r5, r6, lsl #DMA_HALF_SHIFT
     mov  r0, r5
     mov.w r1, #0x800
+.if STABLE_AUDIO
+    bl   read_ring_adaptive
+.else
     bl   0x0307fe2e
+.endif
     cbz  r0, no_ring_data
     rsbs.w r1, r0, #0x800
     beq  block_filled
@@ -1243,8 +1500,14 @@ diag_connect:
 .endif
     ldr  r1, =STREAM
 .if HIGH_SPEED
+.if RATE_441
+    movs r0, #1
+    strb r0, [r1, #RATE_OFFSET]
+    movs r0, #0
+.else
     movs r0, #0
     strb r0, [r1, #RATE_OFFSET]
+.endif
 .endif
 .if HOST_VOLUME
     // Clear the controls and gain for a fresh enumeration. The two words
@@ -1366,7 +1629,11 @@ diag_report:
     ldr  r2, [r4, #0x48]
     ubfx r2, r2, #19, #1
     orr.w r1, r1, r2, lsl #(DIAG_CLOCK_SHIFT + 1)
+.if RATE_441
+    orr  r1, r1, #0xe000
+.else
     orr  r1, r1, #0xe800
+.endif
     strh r1, [r5], #2
 
     ldr  r1, [r4, #0x24]
@@ -1426,12 +1693,28 @@ write_ring_words:
     ldr  r1, =STAGING
     ldr  r2, =RING
 .if PACKED_192
+.if RATE_441
+    cmp  r4, #24
+.else
     cmp  r4, #6
+.endif
     bne  write_word
     bl   __PACKED_192_WRITER__
     b    publish_ring_write
 .endif
 write_word:
+.if STABLE_AUDIO
+    // Copy one full stereo frame (8 bytes) per iteration.
+    ldrd r4, ip, [r1], #8
+    add.w r3, r2, r0
+    strd r4, ip, [r3]
+    adds r0, #8
+    cmp.w r0, #0x9000
+    it   eq
+    moveq r0, #0
+    subs r7, #8
+    bne  write_word
+.else
     ldr  ip, [r1], #4
     str  ip, [r2, r0]
     adds r0, #4
@@ -1440,6 +1723,7 @@ write_word:
     moveq r0, #0
     subs r7, #4
     bne  write_word
+.endif
 .if PACKED_192
 publish_ring_write:
 .endif
@@ -1452,6 +1736,44 @@ ring_full:
     str  r0, [r1, #RX_DROPPED]
     b.w  discard_packet
 
+.if STABLE_AUDIO
+// Gently track host-vs-crystal clock drift by +/- 1 stereo frame (8 B) only
+// outside the [0x2000, 0x7000] bit-perfect deadband.
+read_ring_adaptive:
+    ldr  r2, =STATE
+    ldrd r3, ip, [r2, #0x14]
+    subs r3, r3, ip
+    it   mi
+    addmi.w r3, r3, #0x9000
+    cmp.w r3, #0x7000
+    bhi  adaptive_drop_one
+    cmp.w r3, #0x2000
+    bhs  read_ring_words
+    cmp.w r3, #0x1400
+    blo  read_ring_words
+    // Host slightly slower: read (block - 8) bytes and repeat the last frame.
+    push {r4, r5, lr}
+    mov  r4, r0
+    mov  r5, r1
+    subs r1, #8
+    bl   read_ring_words
+    add.w r1, r0, #8
+    cmp  r1, r5
+    bne  adaptive_dup_done
+    add.w r2, r4, r0
+    ldrd r1, r3, [r2, #-8]
+    strd r1, r3, [r2]
+    mov  r0, r5
+adaptive_dup_done:
+    pop  {r4, r5, pc}
+adaptive_drop_one:
+    // Host slightly faster: skip 1 stereo frame (8 bytes) before reading.
+    add.w ip, ip, #8
+    cmp.w ip, #0x9000
+    it   eq
+    moveq ip, #0
+    str.w ip, [r2, #0x18]
+.endif
 read_ring_words:
     orr  r3, r0, r1
     tst  r3, #7
@@ -1460,6 +1782,53 @@ read_ring_words:
     mov  r2, r1
     b.w  0x0307fe32
 read_aligned:
+.if STABLE_AUDIO
+    push.w {r4, r5, r6, r7, r8, lr}
+    mov  ip, r0
+    ldr  r4, =STATE
+    ldrd r3, r5, [r4, #0x14]
+    subs r3, r3, r5
+    it   mi
+    addmi.w r3, r3, #0x9000
+    cmp  r3, r1
+    it   hi
+    movhi r3, r1
+    ldr  r6, =STREAM
+    bhs  read_block_ready
+    ldr  r2, [r6, #DMA_SHORT]
+    adds r2, #1
+    str  r2, [r6, #DMA_SHORT]
+read_block_ready:
+    mov  r0, r3
+    movs r2, #0
+    cbz  r3, words_read
+    ldr  r6, =RING
+read_word:
+    add.w r1, r6, r5
+    ldrd r7, r8, [r1]
+    orrs r2, r7
+    orr.w r2, r2, r8
+    strd r7, r8, [ip], #8
+    adds r5, #8
+    cmp.w r5, #0x9000
+    it   eq
+    moveq r5, #0
+    subs r3, #8
+    bne  read_word
+words_read:
+    str  r5, [r4, #0x18]
+    ldr  r1, [r4, #0x1c]
+    adds r1, r1, r0
+    str  r1, [r4, #0x1c]
+    ldr  r6, =STREAM
+    str  r2, [r6, #DMA_MASK]
+    ldr  r1, [r4, #0x14]
+    subs r1, r1, r5
+    it   mi
+    addmi.w r1, r1, #0x9000
+    str  r1, [r6, #RING_LEVEL]
+    pop.w {r4, r5, r6, r7, r8, pc}
+.else
     push {r4, r5, r6, lr}
     mov  ip, r0
     ldr  r4, =STATE
@@ -1504,6 +1873,7 @@ words_read:
     addmi.w r1, r1, #0x9000
     str  r1, [r6, #RING_LEVEL]
     pop  {r4, r5, r6, pc}
+.endif
 
 diagnostic_detail:
     push {r0, r4, r5, r6, r7, lr}
@@ -1547,6 +1917,43 @@ usb_detail_sources:
     .word USB + 0x14, USB + 0x18, USB + DOEPINT2, USB + 0x814
     .word USB + DOEPTSIZ2, USB + DSTS, USB + DCTL
     .word STREAM + 48, STREAM + 52, STREAM + 56
+.endif
+.endif
+
+.if RATE_441
+// Shared constant pool for frequently referenced MMIO and RAM addresses.
+// Keystone emits a fresh literal for each =SYMBOL, so deduplicating these
+// saves ~190 bytes while keeping every function within ldr.w range.
+.balign 4
+pool_stream:
+    .word STREAM
+pool_state:
+    .word STATE
+pool_usb_class:
+    .word USB_CLASS
+pool_usb:
+    .word USB
+pool_pcm_info:
+    .word PCM_INFO
+pool_clock_rates:
+    .word CLOCK_RATES
+.if STABLE_AUDIO
+pool_dma_buffer:
+    .word DMA_BUFFER
+pool_ring:
+    .word RING
+pool_staging:
+    .word STAGING
+pool_fifo2:
+    .word FIFO2
+pool_modes:
+    .word MODES
+pool_packet_size:
+    .word PACKET_SIZE
+pool_diag_string:
+    .word DIAG_STRING
+pool_detail_string:
+    .word DETAIL_STRING
 .endif
 .endif
 

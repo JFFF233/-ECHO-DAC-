@@ -19,10 +19,13 @@ if "firmware_path" not in globals():
     firmware_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("UAC-96-high-speed-revised/ECHOV200.IMG")
 image = firmware_path.read_bytes()
 revision = unpack_from("<H", image, 0x8084C)[0]
-assert revision in (0x0206, 0x0207, 0x0208, 0x0209, 0x0210, 0x0211, 0x0212)
+assert revision in (0x0206, 0x0207, 0x0208, 0x0209, 0x0210, 0x0211, 0x0212, 0x0213, 0x0214, 0x0215)
 rate_192 = revision >= 0x0208
 pcm_32 = revision >= 0x0210
 host_volume = revision >= 0x0212
+rate_441 = revision >= 0x0213
+stable_audio = revision >= 0x0214
+five_rates = revision >= 0x0215
 base = unpack_from("<I", image, 0x200)[0]
 load, run_address, length = unpack_from("<III", image, MODULE_RECORD)
 cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
@@ -123,6 +126,9 @@ def dma():
 stub(0x03060220,dma)
 stub(0x030610d2,lambda: events.append(("dac_rate",r(0))))
 stub(0x030560a8,lambda: events.append(("i2s_rate",r(3),word(cpu.reg_read(UC_ARM_REG_SP)+4))))
+if stable_audio:
+    stub(0x0306138a,lambda: events.append(("dac_vol",r(0))))
+    stub(0x03065a54,lambda: events.append(("delay",r(0))))
 
 def controller_write(uc,kind,addr,size,value,ignored):
     global ep_disabled
@@ -204,7 +210,8 @@ for hs_speed in (False,True):
         hs_length = 336 if pcm_32 else 290 if rate_192 else 198
         if host_volume:
             hs_length += 18
-        assert len(desc)==(hs_length if ptr==hs_config else 230)
+        fs_length = 359 if rate_441 else 230
+        assert len(desc)==(hs_length if ptr==hs_config else fs_length)
         for max_len in (9,512):
             request(0x80,6,dtype<<8,0,max_len)
             n=min(max_len,len(desc))
@@ -221,7 +228,8 @@ for hs_speed in (False,True):
     assert read(STATE+2,1)==b"\x01" and events[-1]==("ack",)
     request(1,11,1,1)
     expected_mps=196 if hs_speed else 192
-    assert current()[0]==1 and word(CTRL)&0x7ff==expected_mps
+    expected_mode=(0x09 if rate_441 and hs_speed else 1)
+    assert current()[0]==expected_mode and word(CTRL)&0x7ff==expected_mps
     assert word(SIZE)==0x80000+expected_mps
     if hs_speed:
         assert word(CTRL)&0x80000000==0
@@ -242,11 +250,23 @@ response(b"\x01")
 request(0xa1,1,0x0100,0x0400,4)
 response(pack("<I",48000))
 request(0xa1,2,0x0100,0x0400,2)
-clock_rates=(48000,96000,192000) if rate_192 else (48000,96000)
+clock_rates=(44100,48000,88200,96000,192000) if five_rates else (44100,48000,88200,96000,176400,192000) if rate_441 else (48000,96000,192000) if rate_192 else (48000,96000)
 response(pack("<H",len(clock_rates)))
 clock_range=pack("<H",len(clock_rates))+b"".join(pack("<3I",rate,rate,0) for rate in clock_rates)
-request(0xa1,2,0x0100,0x0400,len(clock_range))
-response(clock_range)
+if len(clock_range) > 64:
+    for ask_len in (len(clock_range), 256):
+        request(0xa1,2,0x0100,0x0400,ask_len)
+        received_range = events[-1][1]
+        assert len(received_range) == 64
+        for _ in range(64, len(clock_range), 64):
+            execute(0x0307f250, EP0, 4)
+            received_range += events[-1][1]
+        execute(0x0307f250, EP0, 4)
+        assert received_range == clock_range
+else:
+    for ask_len in ((len(clock_range), 256) if five_rates else (len(clock_range),)):
+        request(0xa1,2,0x0100,0x0400,ask_len)
+        response(clock_range)
 
 def clock_rate(frequency):
     request(0x21,1,0x0100,0x0400,4)
@@ -279,16 +299,21 @@ if pcm_32:
         assert output[7] == feature[3]
         control = next(d for d in descriptors if d[:3] == b"\x09\x24\x01")
         assert unpack_from("<H",control,6)[0] == 9+8+17+18+12
+def hs_mode_id(bits, rate):
+    if rate_441:
+        return (((bits // 8) - 1) << 3) | clock_rates.index(rate)
+    return 7 + clock_rates.index(rate) if bits == 32 else 2 * clock_rates.index(rate) + (1 if bits == 16 else 2)
+
 for rate in clock_rates:
     clock_rate(rate)
     request(0xa1,1,0x0100,0x0400,4)
     response(pack("<I",rate))
-    alternates=((3,16,388,3),(4,24,300,2)) if rate==192000 else ((1,16,196,3),(2,24,294,3))
+    alternates=((3,16,388,3),(4,24,300,2)) if rate>=176400 else ((1,16,196,3),(2,24,294,3))
     if pcm_32:
         alternates += ((5,32,392,2),)
     for host_alt,bits,mps,interval in alternates:
         request(1,11,host_alt,1)
-        mode=7+clock_rates.index(rate) if bits==32 else 2*clock_rates.index(rate)+(1 if bits==16 else 2)
+        mode=hs_mode_id(bits, rate)
         assert current()[0]==mode and word(CTRL)&0x7ff==mps
         request(0x81,10,0,1,1)
         response(bytes([host_alt]))
@@ -296,21 +321,32 @@ for rate in clock_rates:
         execute(0x0307ff56)
         assert word(MUSIC+8)==rate and word(MUSIC+0x9c)==bits
         assert word(MUSIC+12)==rate*8
-        block_size=4096 if rate==192000 else 2048
+        block_size=4096 if rate>=176400 else 2048
         assert word(STATE+0x40)==block_size//4
         put(STATE+0x44,rate*2)
         assert execute(0x03080358)==1000
-        execute(0x03080088,stop=0x030800ac)
-        assert events[-1]==("i2s_rate",rate,0x17)
-        assert ("dac_rate",rate) in events[-3:]
+        if stable_audio:
+            cpu.mem_write(0x0300411a, b"\x02\x02")
+            cpu.reg_write(UC_ARM_REG_R6, 0)
+            execute(0x03080088,stop=0x030800ac)
+            assert events[-4:] == [("dac_vol", 0), ("i2s_rate", rate, 0x17), ("dac_rate", rate), ("delay", 1)], events[-4:]
+            assert read(0x0300411a, 2) == b"\x00\x00"
+        else:
+            execute(0x03080088,stop=0x030800ac)
+            assert events[-1]==("i2s_rate",rate,0x17)
+            assert ("dac_rate",rate) in events[-3:]
         gold=[]
         put(USB+0x808,0)
         execute(0x0307f710,USB+0x840,4,0x10,2,stop=0x0307f72e)
-        transactions=44 if rate==192000 else 41
+        transfers_per_sec = 8000 >> (interval - 1)
+        transactions = 82 if (stable_audio and interval == 2 and rate <= 96000) else (44 if rate >= 176400 else 41)
+        accum=0
         for frame in range(transactions):
             put(USB+0x808,((frame*(1<<(interval-1)))&0x3fff)<<8)
             peak=(1<<(bits-1))
-            count=rate//(8000>>(interval-1))
+            accum += rate
+            count = accum // transfers_per_sec
+            accum %= transfers_per_sec
             samples=[(123*frame-637*i+peak//2)%peak*2-peak for i in range(count*2)]
             if frame&1:
                 samples[-1]=-1
@@ -324,7 +360,7 @@ for rate in clock_rates:
         assert read(RING,len(expected))==expected and word(STATE+0x14)==len(expected)
         assert rate<=48000 or len(expected)>=2048
         print(f"HS core: {bits}/{rate}, {transactions} consecutive transfers, PCM alignment and DMA format passed.",flush=True)
-        if rate>=96000 and bits>=24:
+        if rate>48000 and bits>=24:
             put(STATE+0x24,block_size//4)
             put(STATE+0x3c,0)
             cpu.mem_write(0x03024b60,b"\x3c\0")
@@ -358,6 +394,20 @@ mask=0
 for sample in unpack(f"<{block_size//4}I",expected[block_size:2*block_size]):
     mask|=sample
 assert vals[7]==mask and vals[5:7]==[0,0]
+if rate_441:
+    # Verify diagnostic string 3 encodes 5-bit mode IDs and clock/dynamic flags.
+    put(STREAM, 0x1d, 0x1d)
+    cpu.mem_write(STREAM + 10, b"\x01")
+    put(USB + 0x48, 1 << 19)
+    request(0x80, 6, 0x0303, 0x0409, 18)
+    status = events[-1][1]
+    assert len(status) == 18 and status[:2] == b"\x12\x03"
+    word0 = unpack_from("<H", status, 2)[0]
+    assert (word0 & 0xf000) == 0xe000
+    assert (word0 & 31) == 0x1d and ((word0 >> 5) & 31) == 0x1d
+    assert (word0 & 0x400) != 0 and (word0 & 0x800) != 0
+    put(USB + 0x48, 0)
+    put(STREAM, 0, 0)
 print("Fixed diagnostic details returned all ten fields as bounded UTF-16 data.",flush=True)
 
 # Stop the old DMA without waiting in the audio task.
@@ -370,7 +420,9 @@ dma_busy=True
 request(1,11,2,1)
 ring_before=word(STATE+0x14)
 poll()
-assert current()==(4,3) and word(STATE+0x14)==ring_before
+mode_16_96 = hs_mode_id(16, 96000)
+mode_24_96 = hs_mode_id(24, 96000)
+assert current()==(mode_24_96,mode_16_96) and word(STATE+0x14)==ring_before
 assert half(STATE+6)==4 and half(STATE+8)==3
 assert ("stop_dma",) not in events
 rx(bytes(288),294)
@@ -378,7 +430,7 @@ assert word(STATE+0x14)==ring_before
 dma_busy=False
 stub(0x0306656e)
 poll()
-assert current()==(4,4) and word(STATE+0x14)==word(STATE+0x18)==0
+assert current()==(mode_24_96,mode_24_96) and word(STATE+0x14)==word(STATE+0x18)==0
 # Monitor a short ring while DMA is active, then resume after it stops.
 put(STATE,1)
 put(STATE+0x2c,1,1)
@@ -386,14 +438,27 @@ put(STATE+0x14,0x800)
 put(STATE+0x18,0)
 dma_busy=True
 execute(0x03080460)
-assert read(STATE,1)==b"\x02" and half(STATE+6)==4
-assert half(STATE+8)==3
-execute(0x03080460)
-dma_busy=False
-put(STATE+0x14,0x7000)
-stub(0x030803f0,lambda:events.append(("resume",)))
-execute(0x03080460)
-assert events[-1]==("resume",) and read(STATE,1)==b"\x01"
+if stable_audio:
+    assert read(STATE,1)==b"\x03" and half(STATE+6)==4 and half(STATE+8)==3
+    assert events[-1]==("dac_vol", 0)
+    execute(0x03080460)
+    assert read(STATE,1)==b"\x03" and word(STATE+0x14)==0x800
+    dma_busy=False
+    execute(0x03080460)
+    assert read(STATE,1)==b"\x02" and word(STATE+0x14)==word(STATE+0x18)==word(STATE+0x1c)==0
+    put(STATE+0x14,0x5000)
+    stub(0x030803f0,lambda:events.append(("resume",)))
+    execute(0x03080460)
+    assert events[-1]==("resume",) and read(STATE,1)==b"\x01"
+else:
+    assert read(STATE,1)==b"\x02" and half(STATE+6)==4
+    assert half(STATE+8)==3
+    execute(0x03080460)
+    dma_busy=False
+    put(STATE+0x14,0x7000)
+    stub(0x030803f0,lambda:events.append(("resume",)))
+    execute(0x03080460)
+    assert events[-1]==("resume",) and read(STATE,1)==b"\x01"
 print("DMA switch and underrun monitoring returned immediately while the channel was active.",flush=True)
 
 # Check the fast reader against the original byte semantics across wrap.
@@ -432,37 +497,47 @@ assert word(INT)==0xe and word(CTRL)==0x1234
 print("Shared USB handler preserved legacy endpoint error acknowledgements.",flush=True)
 
 if rate_192:
-    # Exercise both orders of clock and interface requests. At 192 kHz a
+    # Exercise both orders of clock and interface requests. At 176.4/192 kHz a
     # lower-bandwidth alternate stays selected while its PCM path is idle.
     request(0,9,1)
     poll()
-    clock_rate(192000)
-    request(1,11,2,1)
-    assert current()==(0,0) and (word(CTRL)&0x7ff)==294
-    request(0x81,10,0,1,1)
-    response(b"\x02")
-    request(1,11,4,1)
-    assert current()[0]==6 and (word(CTRL)&0x7ff)==300
-    poll()
-    assert current()==(6,6)
-    clock_rate(48000)
-    assert current()[0]==2 and (word(CTRL)&0x7ff)==300
-    request(0x81,10,0,1,1)
-    response(b"\x04")
-    clock_rate(192000)
-    assert current()[0]==6 and (word(CTRL)&0x7ff)==300
-    request(1,11,0,1)
-    poll()
+    for high_rate, low_rate in (((192000, 44100), (192000, 48000)) if five_rates else ((176400, 44100), (192000, 48000)) if rate_441 else ((192000, 48000),)):
+        clock_rate(high_rate)
+        request(1,11,2,1)
+        assert current()==(0,0) and (word(CTRL)&0x7ff)==294
+        request(0x81,10,0,1,1)
+        response(b"\x02")
+        request(1,11,4,1)
+        high_24 = hs_mode_id(24, high_rate)
+        low_24 = hs_mode_id(24, low_rate)
+        assert current()[0]==high_24 and (word(CTRL)&0x7ff)==300
+        poll()
+        assert current()==(high_24,high_24)
+        clock_rate(low_rate)
+        assert current()[0]==low_24 and (word(CTRL)&0x7ff)==300
+        request(0x81,10,0,1,1)
+        response(b"\x04")
+        clock_rate(high_rate)
+        assert current()[0]==high_24 and (word(CTRL)&0x7ff)==300
+        request(1,11,0,1)
+        poll()
 
     if pcm_32:
         request(1,11,5,1)
-        assert current()[0]==9 and (word(CTRL)&0x7ff)==392
-        for rate,mode in ((48000,7),(96000,8),(192000,9)):
+        assert current()[0]==hs_mode_id(32, 192000) and (word(CTRL)&0x7ff)==392
+        for rate in clock_rates:
+            mode = hs_mode_id(32, rate)
             clock_rate(rate)
             poll()
             execute(0x0307ff56)
             assert current()==(mode,mode)
             assert word(MUSIC+8)==rate and word(MUSIC+0x9c)==32
+        if rate_441:
+            # Invalid clock rates (including removed 176.4 kHz in 0215) must leave the active clock unchanged.
+            for bad_rate in ((32000, 176400) if five_rates else (32000,)):
+                clock_rate(bad_rate)
+                request(0xa1,1,0x0100,0x0400,4)
+                response(pack("<I",192000))
         request(1,11,0,1)
         poll()
 
@@ -501,7 +576,8 @@ if rate_192:
 
     # Use the stock divider and DAC rate selection with modelled MMIO.
     resident_offset=0x297cc
-    for address,length in ((0x030610d2,2),(0x030560a8,2)):
+    restore_fns = ((0x030610d2,2),(0x030560a8,2),(0x0306138a,2)) if stable_audio else ((0x030610d2,2),(0x030560a8,2))
+    for address,length in restore_fns:
         start=resident_offset+address-0x03050000
         cpu.mem_write(address,image[start:start+length])
     for address in (0x03052688,0x030527d4,0x03052a10,0x0305272e,0x03052154,0x03052128,0x030526f8):
@@ -511,31 +587,77 @@ if rate_192:
     stub(0x030515ee,lambda: pll_selections.append((r(0),r(1),r(2))))
     stub(0x03060f00,lambda: dac_writes.append((r(0),r(1))))
     cpu.ctl_flush_tb()
-    execute(0x03080088,stop=0x030800ac)
-    assert word(0x40030000)==0x401f and word(0x40030008)==0x00013f3f
-    assert pll_selections[-1]==(4,7,2) and (0x1000b,6) in dac_writes
-    print("192 kHz clock control, stock I2S divider, DAC rate register and 4 KiB DMA startup passed.",flush=True)
+    stock_rate_checks = (
+        (
+            (44100, 0x00033f3f, (2, 7, 1), 1),
+            (48000, 0x00033f3f, (2, 7, 2), 2),
+            (88200, 0x00013f3f, (3, 7, 1), 3),
+            (96000, 0x00033f3f, (3, 7, 2), 4),
+            (192000, 0x00013f3f, (4, 7, 2), 6),
+        )
+        if five_rates
+        else (
+            (44100, 0x00033f3f, (2, 7, 1), 1),
+            (48000, 0x00033f3f, (2, 7, 2), 2),
+            (88200, 0x00013f3f, (3, 7, 1), 3),
+            (96000, 0x00033f3f, (3, 7, 2), 4),
+            (176400, 0x00013f3f, (4, 7, 1), 5),
+            (192000, 0x00013f3f, (4, 7, 2), 6),
+        )
+        if rate_441
+        else ((192000, 0x00013f3f, (4, 7, 2), 6),)
+    )
+    for check_rate, expected_ckr, expected_pll, expected_dac in stock_rate_checks:
+        put(MUSIC+8, check_rate)
+        dac_writes.clear()
+        pll_selections.clear()
+        cpu.reg_write(UC_ARM_REG_R6, 0)
+        execute(0x03080088,stop=0x030800ac)
+        assert word(0x40030000)==0x401f and word(0x40030008)==expected_ckr, (check_rate, hex(word(0x40030008)))
+        assert pll_selections[-1]==expected_pll and (0x1000b, expected_dac) in dac_writes, (check_rate, pll_selections, dac_writes)
+        if stable_audio:
+            assert dac_writes[:2] == [(0x90001, 0xff), (0x90002, 0xff)], dac_writes[:4]
+    if five_rates:
+        print("All five rates (44.1/48/88.2/96/192 kHz) matched stock I2S divider, PLL and CS43198 DAC rate registers.",flush=True)
+    elif rate_441:
+        print("All six rates (44.1/48/88.2/96/176.4/192 kHz) matched stock I2S divider, PLL and CS43198 DAC rate registers.",flush=True)
+    else:
+        print("192 kHz clock control, stock I2S divider, DAC rate register and 4 KiB DMA startup passed.",flush=True)
 
     request(1,11,0,1)
     poll()
     set_speed(False)
     request(0,9,1)
-    for alternate,bits,rate,packet_size in ((1,16,48000,192),(2,24,48000,288),(3,16,96000,384)):
+    fs_formats = (
+        ((1,16,48000,192),(2,24,48000,288),(3,16,96000,384),
+         (4,16,44100,180),(5,24,44100,270),(6,16,88200,356))
+        if rate_441
+        else ((1,16,48000,192),(2,24,48000,288),(3,16,96000,384))
+    )
+    for alternate,bits,rate,packet_size in fs_formats:
         request(1,11,alternate,1)
         poll()
         execute(0x0307ff56)
         assert current()==(alternate,alternate)
         assert word(MUSIC+8)==rate and word(MUSIC+0x9c)==bits
         assert word(CTRL)&0x7ff==packet_size
-        samples=[-1,1]*(rate//1000)
-        rx(wire(samples,bits),packet_size)
-        values=converted(samples,bits)
-        assert read(RING,len(values))==values
+        frames_lo = rate // 1000
+        frames_hi = (rate + 999) // 1000
+        samples = [-1, 1] * frames_hi
+        rx(wire(samples, bits), packet_size)
+        values = converted(samples, bits)
+        assert read(RING, len(values)) == values
+        if frames_lo != frames_hi:
+            short_samples = [-3, 5] * frames_lo
+            rx(wire(short_samples, bits), packet_size)
+            short_values = converted(short_samples, bits)
+            assert read(RING + len(values), len(short_values)) == short_values
         request(1,11,0,1)
         poll()
-    request(1,11,4,1)
+    invalid_fs_alt = len(fs_formats) + 1
+    request(1,11,invalid_fs_alt,1)
     assert word(USB+0x900)&0x200000 and current()==(0,0)
-    print("All three full-speed formats passed; full-speed alternate 4 stalled.",flush=True)
+    print(f"All {len(fs_formats)} full-speed formats passed; full-speed alternate {invalid_fs_alt} stalled.",flush=True)
 
 if pcm_32 and not host_volume:
     for bits in (16,24,32):
@@ -661,8 +783,16 @@ if host_volume:
     stub(0x0305094e)
     stub(0x03066ba0)
     cpu.ctl_flush_tb()
-    for hs, rate, bits, alternate in ((False,48000,16,1),(True,48000,16,1),
-                                      (True,96000,24,2),(True,192000,32,5)):
+    dma_volume_cases = (
+        ((False,44100,24,5),(False,48000,16,1),(True,44100,16,1),(True,48000,16,1),
+         (True,88200,24,2),(True,96000,24,2),(True,192000,32,5))
+        if five_rates
+        else ((False,44100,24,5),(False,48000,16,1),(True,44100,16,1),(True,48000,16,1),
+              (True,88200,24,2),(True,96000,24,2),(True,176400,24,4),(True,192000,32,5))
+        if rate_441
+        else ((False,48000,16,1),(True,48000,16,1),(True,96000,24,2),(True,192000,32,5))
+    )
+    for hs, rate, bits, alternate in dma_volume_cases:
         set_speed(hs)
         request(0,9,1)
         write_host_control(VOLUME,decibels(-20))
@@ -693,23 +823,73 @@ if host_volume:
             put(STATE+0x20,0,count)
             put(STATE+0x3c,0)
             cpu.mem_write(STATE+6,bytes(4))
-            if rate >= 96000:
+            if rate > 48000:
                 cpu.reg_write(UC_ARM_REG_R5,STATE)
                 execute(0x03080116,stop=0x0308011a)
                 copied.clear()
             execute(0x0307fede)
-            actual = copied[-1][1] if rate >= 96000 else events[-1][-1]
+            actual = copied[-1][1] if rate > 48000 else events[-1][-1]
             assert actual == gold, (hs,rate,bits,db,mute,local_enabled)
             assert word(STATE+0x34) == scaled.count(0)
             assert word(STATE+0x38) == int(count-scaled.count(0)>=2)
-        if rate == 48000:
+        if rate <= 48000:
             put(STATE+0x14,count*8,0)
             cpu.mem_write(STATE+6,pack("<HH",4,3))
             execute(resume)
-            assert events[-1][-1] == bytes(count*4)
+            dma_event = next(e for e in reversed(events) if e[0] == "dma")
+            assert dma_event[-1] == bytes(count*4)
             execute(0x0307fede)
             assert events[-1][-1] == gold
         request(1,11,0,1)
         poll()
-    print("Host attenuation and mute reached real DMA paths at 48, 96 and 192 kHz, including 48 kHz underrun restart.",flush=True)
+    print("Host attenuation and mute reached real DMA paths across all supported sample rates, including underrun restart.",flush=True)
+
+if stable_audio:
+    # Verify 0214 startup ring re-centering and +/- 1 frame adaptive drift control.
+    set_speed(True)
+    request(0,9,1)
+    clock_rate(192000)
+    request(1,11,5,1)
+    poll()
+    execute(0x0307ff56)
+    write_host_control(VOLUME, decibels(0))
+    write_host_control(MUTE, b"\x00")
+    cpu.mem_write(0x0302235e, b"\x01")
+    # 1. Startup re-centering: ring filled to 0x8800 (94%) centers to 0x4800 before prime_dma.
+    frames = [pack("<ii", i + 1, -(i + 1)) for i in range(0x9000 // 8)]
+    ring_bytes = b"".join(frames)
+    cpu.mem_write(RING, ring_bytes)
+    put(STATE+0x14, 0x8800, 0)
+    put(STATE+0x24, 1024)
+    put(STATE+0x3c, 0)
+    cpu.mem_write(STATE+6, bytes(4))
+    cpu.reg_write(UC_ARM_REG_R5, STATE)
+    execute(0x03080116, stop=0x0308011a)
+    # Centering set read_pos = 0x8800 - 0x4800 = 0x4000, then prime_dma read 0x1000 -> read_pos = 0x5000.
+    assert word(STATE+0x18) == 0x5000, hex(word(STATE+0x18))
+    assert read(DMA_BUFFER, 0x1000) == ring_bytes[0x4000:0x5000]
+    # 2. Positive clock drift (avail = 0x7800 > 0x7000): drops exactly 1 stereo frame (8 bytes).
+    put(STATE+0x14, 0x7800, 0)
+    put(STATE+0x3c, 0)
+    copied.clear()
+    execute(0x0307fede)
+    assert word(STATE+0x18) == 0x1008, hex(word(STATE+0x18))
+    assert read(DMA_BUFFER + DMA_HALF_SIZE, 0x1000) == ring_bytes[8:0x1008]
+    # 3. Negative clock drift (avail = 0x1800 in [0x1400, 0x2000)): duplicates last stereo frame.
+    put(STATE+0x14, 0x1800, 0)
+    put(STATE+0x3c, 0)
+    copied.clear()
+    execute(0x0307fede)
+    assert word(STATE+0x18) == 0x0ff8, hex(word(STATE+0x18))
+    expected_dup = ring_bytes[0:0x0ff8] + ring_bytes[0x0ff0:0x0ff8]
+    assert read(DMA_BUFFER + DMA_HALF_SIZE, 0x1000) == expected_dup
+    # 4. Normal band (avail = 0x4800 in [0x2000, 0x7000]): bit-perfect unmodified read.
+    put(STATE+0x14, 0x4800, 0)
+    put(STATE+0x3c, 0)
+    execute(0x0307fede)
+    assert word(STATE+0x18) == 0x1000, hex(word(STATE+0x18))
+    assert read(DMA_BUFFER + DMA_HALF_SIZE, 0x1000) == ring_bytes[0:0x1000]
+    request(1,11,0,1)
+    poll()
+    print("Startup ring re-centering and +/- 1 frame adaptive drift tracking passed.", flush=True)
 

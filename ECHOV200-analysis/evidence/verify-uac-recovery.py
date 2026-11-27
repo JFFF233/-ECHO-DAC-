@@ -9,7 +9,14 @@ exec(compile(base,"verify-uac-recovery-base","exec"))
 set_speed(True)
 put(STREAM,4,4)
 payload_bytes=288
-if pcm_32:
+if rate_441:
+    # Mode 0x1c (5 rates) or 0x1d (6 rates) is 32/192. The watchdog must rearm host alternate 5.
+    mode_32_192 = 0x1c if five_rates else 0x1d
+    put(STREAM,mode_32_192,mode_32_192)
+    cpu.mem_write(STREAM+29,b"\x05")
+    mps=392
+    payload_bytes=384
+elif pcm_32:
     # Mode 9 is 32/192. The watchdog must rearm host alternate 5.
     put(STREAM,9,9)
     cpu.mem_write(STREAM+29,b"\x05")

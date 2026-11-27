@@ -24,6 +24,9 @@ USB_CODE_BASE = 0x0307E8C0
 FORMATS = ((16, 48_000), (24, 48_000), (24, 96_000))
 DIAGNOSTIC_FORMATS = ((16, 48_000), (24, 48_000), (16, 96_000), (24, 96_000))
 CLOCK_TEST_FORMATS = DIAGNOSTIC_FORMATS[:3]
+FORMATS_441_FS = CLOCK_TEST_FORMATS + ((16, 44_100), (24, 44_100), (16, 88_200))
+CLOCK_RATES_441 = (44_100, 48_000, 88_200, 96_000, 176_400, 192_000)
+CLOCK_RATES_5 = (44_100, 48_000, 88_200, 96_000, 192_000)
 FORMATS_192 = DIAGNOSTIC_FORMATS + ((16, 192_000), (24, 192_000))
 FORMATS_32 = FORMATS_192 + tuple((32, rate) for rate in (48_000, 96_000, 192_000))
 DMA_BUFFER_192 = 0x03030000
@@ -83,6 +86,8 @@ def mode_record(bits, frequency, endpoint, size=32):
     frame_size = bits // 8 * 2
     packet_size = unpack_from("<H", endpoint, 4)[0]
     record = pack("<IHBB", frequency, packet_size, frame_size, bits)
+    if size == 8:
+        return record
     if size == 16:
         endpoint = endpoint[:7]
     return (record + endpoint).ljust(size, b"\0")
@@ -94,7 +99,7 @@ def make_descriptors(previous, formats=FORMATS, record_size=32):
     table = bytearray(pack("<IHBB", 48_000, 0, 4, 16).ljust(record_size, b"\0"))
     for alternate, (bits, frequency) in enumerate(formats, start=1):
         frame_size = bits // 8 * 2
-        packet_size = frequency // 1000 * frame_size
+        packet_size = (frequency + 999) // 1000 * frame_size
         interface = bytearray(original[0x43:0x6E])
         interface[3] = alternate
         interface[0x15] = bits // 8
@@ -182,7 +187,7 @@ def make_high_speed_descriptors(previous, revised=False, rate_192=False, pcm_32=
 def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
                       dma_test=False, high_speed=False, revised=False, recovery=False,
                       rate_192=False, packed_192=False, pcm_32=False, volume_keys=False,
-                      host_volume=False):
+                      host_volume=False, rate_441=False, stable=False, five_rates=False):
     image, _ = build_image(source, packed_usb=True)
     image_base, module_count = unpack_from("<II", image, 0x200)
     load_address, run_address, length = unpack_from("<III", image, MODULE_RECORD)
@@ -194,6 +199,9 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
     ):
         raise ValueError("Unexpected module 11 layout")
 
+    stable = stable or five_rates
+    rate_441 = rate_441 or stable
+    host_volume = host_volume or rate_441
     volume_keys = volume_keys or host_volume
     pcm_32 = pcm_32 or volume_keys
     packed_192 = packed_192 or pcm_32
@@ -202,14 +210,19 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
     revised = revised or recovery
     high_speed = high_speed or revised
     dma_pipeline = dma_test or high_speed
-    if clock_test or dma_pipeline:
+    if rate_441:
+        formats = FORMATS_441_FS
+    elif clock_test or dma_pipeline:
         formats = CLOCK_TEST_FORMATS
     else:
         formats = DIAGNOSTIC_FORMATS if diagnostics else FORMATS
     telemetry = diagnostics or clock_test or dma_pipeline
-    config, table = make_descriptors(image, formats, 16 if revised else 32)
+    fs_record_size = 8 if rate_441 else 16 if revised else 32
+    config, table = make_descriptors(image, formats, fs_record_size)
     config_base = CONFIG_BASE
-    if recovery:
+    if rate_441:
+        config_base = EXTENSION_BASE + 0xBA0
+    elif recovery:
         config_base = EXTENSION_BASE + 0xBE0
     elif revised:
         config_base = EXTENSION_BASE + 0xBC0
@@ -224,15 +237,34 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
         config_hs, table_hs, hs_packet_limits = make_high_speed_descriptors(
             image, revised, rate_192, pcm_32, host_volume
         )
-        config_hs_base = format_table + len(table)
+        config_hs_base = format_table if rate_441 else format_table + len(table)
         hs_alignment = 4 if recovery else 32
         format_hs_table = config_hs_base + ((len(config_hs) + hs_alignment - 1) & -hs_alignment)
-    if pcm_32:
+    clock_rates_address = 0
+    hs_packet_limits_address = 0
+    clock_rates = CLOCK_RATES_5 if five_rates else CLOCK_RATES_441
+    stock_fs_data = b""
+    if rate_441:
+        # Pack the compact 8-byte FS mode table, the UAC2 clock rates, and
+        # the HS packet-limit table into the unused stock FS descriptor slot.
+        format_table = STOCK_FS_CONFIG_ADDRESS
+        clock_rates_address = format_table + len(table)
+        hs_packet_limits_address = clock_rates_address + len(clock_rates) * 4
+        stock_fs_data = (
+            bytes(table)
+            + pack(f"<{len(clock_rates)}I", *clock_rates)
+            + pack(f"<{len(hs_packet_limits)}H", *hs_packet_limits)
+        )
+        if len(stock_fs_data) > STOCK_FS_AUDIO_ENDPOINT:
+            raise ValueError("44.1 kHz tables overlap the stock audio endpoint")
+        format_hs_table = STOCK_FS_CONFIG_ADDRESS
+    elif pcm_32:
         # Both configuration pointers are redirected. The legacy setup
         # routine can still reference the original audio and HID endpoints.
         if len(table_hs) > STOCK_FS_AUDIO_ENDPOINT:
             raise ValueError("PCM table overlaps the stock audio endpoint")
         format_hs_table = STOCK_FS_CONFIG_ADDRESS
+        stock_fs_data = bytes(table_hs)
     assembly = (
         assembly.replace("__MODE_TABLE__", f"0x{format_table:08x}")
         .replace("__HS_MODE_TABLE__", f"0x{format_hs_table:08x}")
@@ -247,12 +279,28 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
         .replace("__PACKED_192__", str(int(packed_192)))
         .replace("__PCM_32__", str(int(pcm_32)))
         .replace("__HOST_VOLUME__", str(int(host_volume)))
+        .replace("__RATE_441__", str(int(rate_441)))
+        .replace("__STABLE_AUDIO__", str(int(stable)))
+        .replace("__CLOCK_RATES__", f"0x{clock_rates_address:08x}")
+        .replace("__HS_PACKET_LIMITS_ADDR__", f"0x{hs_packet_limits_address:08x}")
+        .replace("__CLOCK_RATE_COUNT__", str(len(clock_rates)))
         .replace("__PACKED_192_WRITER__", f"0x{PACKED_192_WRITER:08x}")
         .replace("__HS_PACKET_LIMITS__", ", ".join(map(str, hs_packet_limits)))
         .replace("__DMA_BUFFER__", hex(DMA_BUFFER_192 if rate_192 else 0x0302DD88))
         .replace("__DMA_HALF_SHIFT__", "12" if rate_192 else "11")
-        .replace("__MODE_SHIFT__", "4" if revised else "5")
+        .replace("__MODE_SHIFT__", "3" if rate_441 else "4" if revised else "5")
     )
+    if rate_441:
+        pool_names = "STREAM|STATE|USB_CLASS|USB|PCM_INFO|CLOCK_RATES"
+        if stable:
+            pool_names += "|DMA_BUFFER|RING|STAGING|FIFO2|MODES|PACKET_SIZE|DIAG_STRING|DETAIL_STRING"
+        assembly = re.sub(
+            rf"\b(ldr(?:eq|ne|hs|lo)?)\s+(r\d+|ip),\s*=({pool_names})\b",
+            lambda m: f"{m.group(1)} {m.group(2)}, pool_{m.group(3).lower()}"
+            if stable and m.group(1) == "ldr" and m.group(2) != "ip"
+            else f"{m.group(1)}.w {m.group(2)}, pool_{m.group(3).lower()}",
+            assembly,
+        )
     extension = (
         assemble_diagnostics(assembly) if telemetry else assemble(assembly, EXTENSION_BASE)
     )
@@ -299,7 +347,7 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
         start = PACKED_192_WRITER - CODE_BASE
         overlay[start:start + len(writer)] = writer
     if host_volume:
-        install_host_volume(overlay)
+        install_host_volume(overlay, stable=stable)
     elif pcm_32:
         volume_source = Path(__file__).with_name("uac_volume32.S").read_text(encoding="utf-8")
         volume = assemble(volume_source, PCM_VOLUME)
@@ -307,6 +355,8 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
             raise ValueError("PCM volume routine overlaps live module 11 code")
         start = PCM_VOLUME - CODE_BASE
         overlay[start:start + len(volume)] = volume
+    if stable:
+        install_stable_audio(overlay, hook)
     if recovery:
         recovery_source = Path(__file__).with_name("uac_recovery.S").read_text(encoding="utf-8")
         recovery_code = assemble_diagnostics(recovery_source, 0x0307FBD4)
@@ -324,13 +374,17 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
     overlay.extend(extension)
     overlay.extend(bytes(config_base - CODE_BASE - len(overlay)))
     overlay.extend(config)
-    overlay.extend(bytes(format_table - CODE_BASE - len(overlay)))
-    overlay.extend(table)
-    if high_speed:
+    if rate_441:
+        overlay.extend(bytes(config_hs_base - CODE_BASE - len(overlay)))
         overlay.extend(config_hs)
-    if high_speed and not pcm_32:
-        overlay.extend(bytes(format_hs_table - CODE_BASE - len(overlay)))
-        overlay.extend(table_hs)
+    else:
+        overlay.extend(bytes(format_table - CODE_BASE - len(overlay)))
+        overlay.extend(table)
+        if high_speed:
+            overlay.extend(config_hs)
+        if high_speed and not pcm_32:
+            overlay.extend(bytes(format_hs_table - CODE_BASE - len(overlay)))
+            overlay.extend(table_hs)
     if host_volume:
         # Keep the load size word-aligned after adding the 18-byte descriptor.
         overlay.extend(bytes(-len(overlay) % 4))
@@ -352,8 +406,8 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
     pack_into("<III", image, 0x80804, len(config), config_hs_base, config_base)
     pack_into("<II", image, 0x80810, EXTENSION_BASE | 1, (EXTENSION_BASE + 8) | 1)
     pack_into("<II", image, 0x8081C, (EXTENSION_BASE + 12) | 1, (EXTENSION_BASE + 4) | 1)
-    if pcm_32:
-        image[STOCK_FS_CONFIG_OFFSET:STOCK_FS_CONFIG_OFFSET + len(table_hs)] = table_hs
+    if stock_fs_data:
+        image[STOCK_FS_CONFIG_OFFSET:STOCK_FS_CONFIG_OFFSET + len(stock_fs_data)] = stock_fs_data
     revision = 0x0201
     if high_speed:
         enable_high_speed(image, EXTENSION_BASE + 52 if revised else None)
@@ -372,6 +426,12 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
             revision = 0x0211
         if host_volume:
             revision = 0x0212
+        if rate_441:
+            revision = 0x0213
+        if stable:
+            revision = 0x0214
+        if five_rates:
+            revision = 0x0215
     elif dma_test:
         revision = 0x0204
     elif clock_test:
@@ -412,7 +472,7 @@ def enable_high_speed_buttons(overlay):
     overlay[start:end] = updated
 
 
-def install_host_volume(overlay):
+def install_host_volume(overlay, *, stable=False):
     # The stock callbacks at these entries implement UAC1 class requests,
     # receive their SET payload, and scale the outgoing PCM respectively.
     # Keep their callers and dispatch addresses while replacing the bodies.
@@ -422,7 +482,10 @@ def install_host_volume(overlay):
         (PCM_VOLUME, PCM_VOLUME_END, "scale_volume"),
     )
     source = Path(__file__).with_name("uac_host_volume.S").read_text(encoding="utf-8")
-    assembly = source.replace("__SET_COMPLETE__", hex(HOST_VOLUME_SET))
+    assembly = (
+        source.replace("__SET_COMPLETE__", hex(HOST_VOLUME_SET))
+        .replace("__STABLE_AUDIO__", str(int(stable)))
+    )
     start = sections[0][0]
     code = assemble_diagnostics(assembly, start)
     if len(code) != PCM_VOLUME_END - start:
@@ -435,6 +498,54 @@ def install_host_volume(overlay):
         if any(code[last:following]):
             raise ValueError(f"Host volume {label} overlaps live module 11 code")
         overlay[address - CODE_BASE:end - CODE_BASE] = code[first:last]
+
+
+def install_stable_audio(overlay, hook):
+    # 1. Verify build_image already widened the DMA silence clear shift to
+    #    4 bytes/word on both initial startup and underrun resume.
+    for address in (0x030800EE, 0x03080422):
+        expected = assemble("lsls r1, r1, #2", address)
+        offset = address - CODE_BASE
+        if len(expected) != 2 or overlay[offset:offset + 2] != expected:
+            raise ValueError(f"Unexpected DMA silence clear shift at 0x{address:08X}")
+
+    # 2. Match the stock local player's rate-switch order: mute both CS43198
+    #    DACs, lock the new PLL/I2S clock first, clear any transient I2C error
+    #    flags, then configure the DAC sample rate and allow a 10 ms settle.
+    #    This body occupies the unreachable stock monitor_audio function.
+    clock_slot = 0x03080464
+    clock_slot_end = 0x030804A4
+    clock_asm = """
+        .syntax unified
+        .cpu cortex-m3
+        .thumb
+        movs r0, #0
+        bl   0x0306138a
+        ldr  r5, =0x0302dce8
+        movs r0, #0x17
+        strd r6, r0, [sp]
+        str  r6, [sp, #8]
+        movs r2, #1
+        movs r1, #2
+        mov  r0, r2
+        ldr  r3, [r5, #8]
+        bl   0x030560a8
+        ldr  r0, =0x03004119
+        strb r6, [r0, #1]
+        strb r6, [r0, #2]
+        ldr  r0, [r5, #8]
+        bl   0x030610d2
+        movs r0, #1
+        bl   0x03065a54
+        b.w  0x030800ac
+        .ltorg
+    """
+    clock_code = assemble_diagnostics(clock_asm, clock_slot)
+    if len(clock_code) > clock_slot_end - clock_slot:
+        raise ValueError("Audio clock switch routine exceeds dead monitor_audio slot")
+    start = clock_slot - CODE_BASE
+    overlay[start:start + len(clock_code)] = clock_code
+    hook(0x03080088, 0x030800AC - 0x03080088, clock_slot)
 
 
 def widen_dma_buffers(overlay):
@@ -542,6 +653,21 @@ def main():
         help="Add USB host volume and mute control at both USB speeds",
     )
     variant.add_argument(
+        "--high-speed-pcm32-441",
+        action="store_true",
+        help="Add 44.1, 88.2 and 176.4 kHz stereo PCM alongside the 48 kHz family",
+    )
+    variant.add_argument(
+        "--high-speed-stable",
+        action="store_true",
+        help="Fix startup click, format-switch left-channel mute, and high-rate drift/ISR noise",
+    )
+    variant.add_argument(
+        "--high-speed-5rates",
+        action="store_true",
+        help="Stable 5-rate UAC2 build (44.1, 48, 88.2, 96, 192 kHz; removes 176.4 kHz)",
+    )
+    variant.add_argument(
         "--high-speed-recovery",
         action="store_true",
         help="Recover a stopped high-speed isochronous OUT transfer in the audio task",
@@ -571,6 +697,9 @@ def main():
         pcm_32=args.high_speed_pcm32,
         volume_keys=args.high_speed_pcm32_volume_keys,
         host_volume=args.high_speed_pcm32_host_volume,
+        rate_441=args.high_speed_pcm32_441,
+        stable=args.high_speed_stable,
+        five_rates=args.high_speed_5rates,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     target = args.output.open("xb")

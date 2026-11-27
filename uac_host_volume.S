@@ -12,6 +12,7 @@
 .equ HOST_LOSS,      4
 .equ MAX_LOSS_DB,    96
 .equ UNITY_GAIN,     1 << 30
+.equ STABLE_AUDIO,   __STABLE_AUDIO__
 
 // The two valid SET payload lengths also identify the control selector.
 host_set_complete:
@@ -73,6 +74,27 @@ class_done:
     movs r0, #0
     pop.w {r3, r4, r5, r6, r7, r8, r9, pc}
 .ltorg
+.if STABLE_AUDIO
+// Fast unity-gain (0 dB) and mute paths for scale_host_volume occupy the
+// unused 40-byte tail of HOST_VOLUME_SET (0x0307FA20..0x0307FA48).
+unity_fast:
+    ldrd r1, r3, [r0], #8
+    cbnz r1, unity_second
+    adds r5, #1
+unity_second:
+    cbnz r3, unity_next
+    adds r5, #1
+unity_next:
+    subs r7, #2
+    bne  unity_fast
+    b.w  count_silence
+mute_block:
+    mov  r5, r2
+    lsls r1, r2, #2
+    bl   0x0305531c
+    mov  r2, r5
+    b.w  count_silence
+.endif
 
 .org 0x0307fa48
 
@@ -174,6 +196,58 @@ volume_range_limits:
 // Read the host control once per DMA block. The device keys still drive
 // the DAC's analogue volume, including the local output enable flag.
 scale_host_volume:
+.if STABLE_AUDIO
+    push {r4, r5, r6, r7, lr}
+    ldr  r2, [r1]
+    movs r5, #0
+    ldr  r4, =STATE
+    ldr  r1, =HOST_STATE
+    ldrb r3, [r1, #HOST_MUTE]
+    ldr  r6, [r1, #HOST_LOSS]
+    ldr  r1, =OUTPUT_ENABLE
+    ldrb r1, [r1]
+    cbz  r1, go_mute
+    cbnz r3, go_mute
+    add.w r3, r6, #UNITY_GAIN
+    cbz  r3, go_mute
+    mov  r7, r2
+    cbz  r7, count_silence
+    cmp  r6, #0
+    beq.w unity_fast
+    ldr  r1, =PCM_WIDTH
+    ldrb r6, [r1]
+    and  r6, r6, #16              // Bit 4 is set for 16 and 24 bits.
+    lsrs r6, #1
+scale_sample:
+    ldr  r1, [r0]
+    asrs r1, r6
+    smull ip, r1, r1, r3
+    lsls r1, #2
+    orr.w r1, r1, ip, lsr #30
+    bpl  store_sample
+    // Truncate a negative fractional product toward zero.
+    lsls.w ip, ip, #2
+    it   ne
+    addne r1, #1
+store_sample:
+    lsls r1, r6
+    str  r1, [r0], #4
+    cbnz r1, next_sample
+    adds r5, #1
+next_sample:
+    subs r7, #1
+    bne  scale_sample
+count_silence:
+    str  r5, [r4, #0x34]
+    subs r2, r2, r5
+    lsrs r0, r2, #1
+    it   ne
+    movne r0, #1
+    str  r0, [r4, #0x38]
+    pop  {r4, r5, r6, r7, pc}
+go_mute:
+    b.w  mute_block
+.else
     push {r4, r5, r6, r7, lr}
     ldr  r2, [r1]
     movs r5, #0
@@ -225,5 +299,6 @@ count_silence:
     movne r0, #1
     str  r0, [r4, #0x38]
     pop  {r4, r5, r6, r7, pc}
+.endif
 .ltorg
 .org 0x0307fdfa
