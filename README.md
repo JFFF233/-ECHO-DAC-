@@ -102,6 +102,10 @@ ECHO 的两颗 CS43198 用数字滤波重建 PCM 音频。这五档主要改变�
 - [USB 音量](uac_host_volume.S)处理主机的音量和静音请求，并缩放 DMA 样本。0 dB 且未静音时逐位保留输入。
 - [DAC 格式显示](uac_format_display.S)挂接模块 9 的 USB DAC 界面，在播放时于顶部状态栏居中绘制 `XXbit / XXXkHz`（暂停／待机恢复原本地化文本 `0x0E3`）。
 
+## 致谢
+
+感谢 [REA](https://github.com/morluto/rea) 提供逆向分析自动化与 Rizin 反汇编工具链支持，使本项目能够高效完成 ECHO 固件模块的静态分析与定位。
+
 ## 许可证
 
 补丁源码采用 Apache License 2.0。 [许可证](LICENSE)
