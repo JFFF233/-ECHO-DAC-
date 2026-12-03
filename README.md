@@ -1,6 +1,6 @@
 # SNOWSKY ECHO USB DAC · 32 位 / 192 kHz
 
-这是基于 SNOWSKY ECHO V2.0.0 的社区固件补丁。它把 USB DAC 的双声道 PCM 输入从原厂的 16 位／48 kHz 扩展到最高 32 位／192 kHz，并支持 44.1／88.2 kHz 与 48／96／192 kHz 采样率。当前测试版的 USB 设备修订号为 `0x0215`。
+这是基于 SNOWSKY ECHO V2.0.0 的社区固件补丁。它把 USB DAC 的双声道 PCM 输入从原厂的 16 位／48 kHz 扩展到最高 32 位／192 kHz，并支持 44.1／88.2 kHz 与 48／96／192 kHz 采样率。当前测试版的 USB 设备修订号为 `0x0216`。
 
 ## 支持的格式
 
@@ -33,14 +33,22 @@
 
 0215 保留 0214 的全部稳定性修复（192 kHz 缓冲重居中与 ±1 帧自适应漂移、8 字节环拷贝与 0 dB 快速路径、暂停静音清尾段、先锁时钟后写 DAC），并从高速 UAC2 中移除 176.4 kHz 档位，提供 15 档高速格式（16／24／32 位 × 44.1、48、88.2、96、192 kHz）与 6 档全速回退格式。时钟范围响应缩短至 62 字节单包，同时升级设备修订号为 `0x0215` 以便主机刷新枚举列表。
 
-## 构建 0215
+## 0216 · DAC 模式顶部输出格式显示
+
+0216 在 0215 的基础上为模块 9（USB DAC 界面）加入实时输出格式显示（方案 A：顶部状态栏居中，位于磁带动画区外、零闪烁）：
+
+- 播放音频时，顶部状态栏居中显示当前位深与采样率，例如 `32bit / 192kHz`、`24bit / 44.1kHz`。
+- 暂停或待机时，恢复原厂本地化提示（如 `USB音频解码`）；曲目切换导致的 1 秒内短静音保持显示当前格式，调节 `UAC音量` 弹窗后自动恢复，无需重绘磁带动画区域。
+- 设备修订号升级为 `0x0216`。
+
+## 构建 0216
 
 1. 从飞傲下载 **SNOWSKY ECHO V2.0.0**，将解压得到的 `ECHOV200.IMG` 放在仓库根目录。构建脚本会验证原厂镜像的 SHA-256。 [飞傲 V2.0.0 下载页](https://www.fiio.com/newsinfo/1151351.html)
 2. 在仓库根目录运行以下命令。Windows x64 上使用 Python 3.14 和 Keystone 0.9.2 完成了复现。
 
 ```sh
 python -m pip install keystone-engine==0.9.2
-python -B patch_echo_uac_multiformat.py --high-speed-5rates ECHOV200.IMG build/ECHOV200.IMG
+python -B patch_echo_uac_multiformat.py --high-speed-format-display ECHOV200.IMG build/ECHOV200.IMG
 ```
 
 | 镜像 | SHA-256 |
@@ -51,6 +59,7 @@ python -B patch_echo_uac_multiformat.py --high-speed-5rates ECHOV200.IMG build/E
 | 补丁 0213 | `f28b6bb691b3c8bd78637b4ea1ea4351c4e3aba2a5455a2e508ba78bd8cff124` |
 | 补丁 0214 | `be3cca64793cb115e05e5f8ec1cb5ee53c16f1121dd3a647b5f1399862ddcb77` |
 | 补丁 0215 | `0ccf929a1e45e080ce7c6e8dace452502dd9e30bd82deaf9e013bf2d9dd2c81c` |
+| 补丁 0216 | `30490afd5e425790a64c1d7a925da154cf2f6d56e4206823197326884dfab085` |
 
 ## 更新与回退
 
@@ -91,6 +100,7 @@ ECHO 的两颗 CS43198 用数字滤波重建 PCM 音频。这五档主要改变�
 - [播放路径](uac_multiformat.S)管理 USB 收包、环形缓冲和 DMA 交接。
 - [24 位／192 kHz 解包](uac_packed192.S)将每个双声道样本帧直接转换到环形缓冲。仿真中，处理一个 288 字节包的接收指令数从 2,303 降到 945。
 - [USB 音量](uac_host_volume.S)处理主机的音量和静音请求，并缩放 DMA 样本。0 dB 且未静音时逐位保留输入。
+- [DAC 格式显示](uac_format_display.S)挂接模块 9 的 USB DAC 界面，在播放时于顶部状态栏居中绘制 `XXbit / XXXkHz`（暂停／待机恢复原本地化文本 `0x0E3`）。
 
 ## 许可证
 

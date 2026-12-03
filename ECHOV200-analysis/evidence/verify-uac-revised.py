@@ -19,13 +19,14 @@ if "firmware_path" not in globals():
     firmware_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("UAC-96-high-speed-revised/ECHOV200.IMG")
 image = firmware_path.read_bytes()
 revision = unpack_from("<H", image, 0x8084C)[0]
-assert revision in (0x0206, 0x0207, 0x0208, 0x0209, 0x0210, 0x0211, 0x0212, 0x0213, 0x0214, 0x0215)
+assert revision in (0x0206, 0x0207, 0x0208, 0x0209, 0x0210, 0x0211, 0x0212, 0x0213, 0x0214, 0x0215, 0x0216)
 rate_192 = revision >= 0x0208
 pcm_32 = revision >= 0x0210
 host_volume = revision >= 0x0212
 rate_441 = revision >= 0x0213
 stable_audio = revision >= 0x0214
 five_rates = revision >= 0x0215
+format_display = revision >= 0x0216
 base = unpack_from("<I", image, 0x200)[0]
 load, run_address, length = unpack_from("<III", image, MODULE_RECORD)
 cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
@@ -892,4 +893,201 @@ if stable_audio:
     request(1,11,0,1)
     poll()
     print("Startup ring re-centering and +/- 1 frame adaptive drift tracking passed.", flush=True)
+
+if format_display:
+    from extract_echo import rockchip_crc32
+    from patch_echo_uac_multiformat import MODULE9_RECORD, PADDING_END, UI_CODE_BASE, UI_CODE_LIMIT
+
+    assert unpack_from("<I", image, len(image) - 4)[0] == rockchip_crc32(memoryview(image)[:-4])
+    mod9_load, mod9_run, mod9_len = unpack_from("<III", image, MODULE9_RECORD)
+    mod9_offset = mod9_load - base + 0x200
+    mod11_offset = load - base + 0x200
+    assert mod9_run == UI_CODE_BASE
+    assert mod9_run + mod9_len <= UI_CODE_LIMIT
+    assert mod9_offset >= mod11_offset + length
+    assert mod9_offset + mod9_len <= PADDING_END
+
+    cpu.mem_write(mod9_run, image[mod9_offset:mod9_offset + mod9_len])
+    cpu.mem_write(0x03047670, image[0x000824CC:0x000824CC + 40])
+
+    ui_flags = set()
+    ui_events = []
+
+    for addr in (
+        0x03063cf8, 0x03063cca, 0x03063f82, 0x03064b26,
+        0x03064282, 0x0306471e, 0x030657c0,
+    ):
+        stub(addr)
+
+    stub(0x03064fac, lambda: ui_events.append(("reel", r(0), r(1), r(2))))
+    stub(0x03065022, lambda: ui_events.append(("icon", r(0), r(1), r(2))))
+    stub(0x0306891c, lambda: ui_flags.add(r(0)))
+    def check_and_clear_msg():
+        flag = r(0)
+        present = flag in ui_flags
+        ui_flags.discard(flag)
+        set_r(0, int(present))
+    stub(0x03068938, check_and_clear_msg)
+    stub(0x0306897c, lambda: set_r(0, int(r(0) in ui_flags)))
+    stub(0x03064238, lambda: ui_events.append((
+        "clear", r(0), r(1), r(2), r(3), word(cpu.reg_read(UC_ARM_REG_SP)),
+    )))
+    stub(0x03063dcc, lambda: ui_events.append((
+        "loc", r(0), r(1), r(2), r(3),
+        word(cpu.reg_read(UC_ARM_REG_SP)),
+        word(cpu.reg_read(UC_ARM_REG_SP) + 4),
+        half(0x030228d4), half(0x030228d6),
+    )))
+
+    def observe_custom_text():
+        rect = unpack("<4H", read(r(0), 8))
+        clip = unpack("<4H", read(r(1), 8))
+        raw = read(r(2), 40)
+        end_idx = next(i for i in range(0, len(raw), 2) if raw[i:i + 2] == b"\x00\x00")
+        text = raw[:end_idx].decode("utf-16-le")
+        ui_events.append((
+            "text", rect, clip, text, r(3),
+            read(0x03022846, 1)[0], half(0x030228d4), half(0x030228d6),
+        ))
+
+    stub(0x03063152, observe_custom_text)
+    cpu.ctl_flush_tb()
+
+    def setup_ui_env(dac_mode=1, theme=0, fg=0xFFFF, bg=0x528A):
+        cpu.mem_write(0x0302234c + 0x35b, bytes([dac_mode]))
+        cpu.mem_write(0x0302234c + 0x357, b"\x01")
+        cpu.mem_write(0x0302234c + 0x349, bytes([theme]))
+        cpu.mem_write(0x0302234c + 0x12, b"\x3c")
+        cpu.mem_write(0x030222e8, pack("<H", fg))
+        cpu.mem_write(0x030222ec, pack("<H", bg))
+        cpu.mem_write(0x030228d4, pack("<HH", 0x1234, 0x5678))
+        cpu.mem_write(0x03022846, b"\x00")
+        put(0x03047696, 0)
+
+    def run_ui_tick(tick):
+        put(0x03022330, tick)
+        ui_events.clear()
+        execute(0x03081b56)
+        return list(ui_events)
+
+    # 1. Initial idle full redraw -> draws 0xE3 ("USB音频解码"); subsequent idle tick draws nothing.
+    setup_ui_env(dac_mode=1, fg=0xFFFF, bg=0x528A)
+    put(STATE, 0)
+    put(STATE + 0x38, 0)
+    put(MUSIC + 8, 0)
+    put(MUSIC + 0x9c, 0)
+    put(0x0302f700, 0, 0, 0)
+    ui_flags.clear()
+    ui_flags.add(0x26)
+    ev = run_ui_tick(100)
+    ui_flags.discard(0x26)
+    assert ("clear", 0x64, 6, 0x16c, 0x16, 0x528A) in ev, ev
+    assert ("loc", 0x70, 6, 0x108, 0x10, 2, 0xe3, 0xFFFF, 0x528A) in ev, ev
+    assert not any(e[0] == "text" for e in ev), ev
+    assert half(0x030228d4) == 0x1234 and half(0x030228d6) == 0x5678
+    ev2 = run_ui_tick(101)
+    assert not any(e[0] in ("clear", "loc", "text") for e in ev2), ev2
+
+    # 2. All 15 HS and 6 FS formats while playing.
+    expected_formats = [
+        (16, 44100, "16bit / 44.1kHz"),
+        (16, 48000, "16bit / 48kHz"),
+        (16, 88200, "16bit / 88.2kHz"),
+        (16, 96000, "16bit / 96kHz"),
+        (16, 192000, "16bit / 192kHz"),
+        (24, 44100, "24bit / 44.1kHz"),
+        (24, 48000, "24bit / 48kHz"),
+        (24, 88200, "24bit / 88.2kHz"),
+        (24, 96000, "24bit / 96kHz"),
+        (24, 192000, "24bit / 192kHz"),
+        (32, 44100, "32bit / 44.1kHz"),
+        (32, 48000, "32bit / 48kHz"),
+        (32, 88200, "32bit / 88.2kHz"),
+        (32, 96000, "32bit / 96kHz"),
+        (32, 192000, "32bit / 192kHz"),
+    ]
+    put(STATE, 1)
+    put(STATE + 0x38, 1)
+    tick_num = 200
+    for bits, rate, label in expected_formats:
+        put(MUSIC + 8, rate)
+        put(MUSIC + 0x9c, bits)
+        ev = run_ui_tick(tick_num)
+        assert ("clear", 0x64, 6, 0x16c, 0x16, 0x528A) in ev, (bits, rate, ev)
+        assert (
+            "text",
+            (0x70, 6, 0x177, 0x15),
+            (0x70, 6, 0x177, 0x15),
+            label,
+            2,
+            1,
+            0xFFFF,
+            0x528A,
+        ) in ev, (bits, rate, ev)
+        assert any(e[0] == "reel" for e in ev), (bits, rate, ev)
+        tick_num += 1
+        ev_same = run_ui_tick(tick_num)
+        assert not any(e[0] in ("clear", "loc", "text") for e in ev_same), ev_same
+        tick_num += 9
+
+    # 3. Brief silence hold (< 100 ticks) then expire at 100 ticks -> revert to 0xE3.
+    put(STATE, 1)
+    put(STATE + 0x38, 1)
+    put(MUSIC + 8, 192000)
+    put(MUSIC + 0x9c, 32)
+    run_ui_tick(1000)
+    put(STATE + 0x38, 0)
+    ev_hold = run_ui_tick(1050)
+    assert not any(e[0] in ("clear", "loc", "text") for e in ev_hold), ev_hold
+    ev_expire = run_ui_tick(1100)
+    assert ("clear", 0x64, 6, 0x16c, 0x16, 0x528A) in ev_expire, ev_expire
+    assert ("loc", 0x70, 6, 0x108, 0x10, 2, 0xe3, 0xFFFF, 0x528A) in ev_expire, ev_expire
+
+    # 4. Immediate revert to 0xE3 when STATE[0] transitions to 3, 2, or 0.
+    for stop_state in (3, 2, 0):
+        put(STATE, 1)
+        put(STATE + 0x38, 1)
+        run_ui_tick(1200)
+        put(STATE, stop_state)
+        put(STATE + 0x38, 0)
+        ev_stop = run_ui_tick(1201)
+        assert ("loc", 0x70, 6, 0x108, 0x10, 2, 0xe3, 0xFFFF, 0x528A) in ev_stop, (stop_state, ev_stop)
+
+    # 5. Volume overlay active -> draws 0xE6 ("UAC音量") and invalidates cache;
+    #    closing overlay restores "32bit / 192kHz" (both without and with 0x26).
+    put(STATE, 1)
+    put(STATE + 0x38, 1)
+    run_ui_tick(1300)
+    ui_flags.add(1)
+    ui_flags.add(0x26)
+    ev_vol = run_ui_tick(1301)
+    ui_flags.discard(0x26)
+    assert any(e[0] == "loc" and e[6] == 0xe6 for e in ev_vol), ev_vol
+    assert not any(e[0] == "text" for e in ev_vol), ev_vol
+    assert word(0x0302f700) == 0xFFFFFFFF
+    ui_flags.discard(1)
+    ev_after_vol = run_ui_tick(1302)
+    assert ("clear", 0x64, 6, 0x16c, 0x16, 0x528A) in ev_after_vol, ev_after_vol
+    assert any(e[0] == "text" and e[3] == "32bit / 192kHz" for e in ev_after_vol), ev_after_vol
+
+    # With 0x26 full redraw flag while playing: draws "32bit / 192kHz" directly once (never flashes 0xE3)
+    # and preserves LCD_CTX fg/bg for the subsequent charging-mode text at 0x03081f6c.
+    ui_flags.add(0x26)
+    ev_full = run_ui_tick(1310)
+    ui_flags.discard(0x26)
+    assert ev_full.count(("clear", 0x64, 6, 0x16c, 0x16, 0x528A)) == 1, ev_full
+    assert [e for e in ev_full if e[0] == "text"][0][3] == "32bit / 192kHz", ev_full
+    assert not any(e[0] == "loc" and e[6] == 0xe3 for e in ev_full), ev_full
+    charging_ev = [e for e in ev_full if e[0] == "loc" and e[6] == 0x176]
+    assert len(charging_ev) == 1 and charging_ev[0][7:9] == (0xFFFF, 0x528A), charging_ev
+
+    # 6. Non-DAC USB Data mode -> does not touch DISPLAY_CACHE or draw format text.
+    put(0x0302f700, 0x11223344)
+    setup_ui_env(dac_mode=0)
+    ui_flags.add(0x26)
+    ev_data = run_ui_tick(1400)
+    assert word(0x0302f700) == 0x11223344
+    assert not any(e[0] == "text" for e in ev_data), ev_data
+    print("Module 9 USB DAC top-bar format display verification passed across all 15 formats and UI transitions.", flush=True)
+
 

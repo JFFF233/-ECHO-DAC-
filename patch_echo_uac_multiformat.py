@@ -20,6 +20,12 @@ PADDING_END = 0x590BC
 USB_STORAGE_CODE_END = 0x03081340
 USB_CODE_OFFSET = 0x7EAA4
 USB_CODE_BASE = 0x0307E8C0
+MODULE9_RECORD = 0x208 + 9 * 32
+UI_CODE_OFFSET = 0x817D4
+UI_CODE_BASE = 0x03081340
+UI_CODE_SIZE = 3320
+UI_EXTENSION_BASE = UI_CODE_BASE + UI_CODE_SIZE
+UI_CODE_LIMIT = 0x03084254
 
 FORMATS = ((16, 48_000), (24, 48_000), (24, 96_000))
 DIAGNOSTIC_FORMATS = ((16, 48_000), (24, 48_000), (16, 96_000), (24, 96_000))
@@ -187,7 +193,8 @@ def make_high_speed_descriptors(previous, revised=False, rate_192=False, pcm_32=
 def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
                       dma_test=False, high_speed=False, revised=False, recovery=False,
                       rate_192=False, packed_192=False, pcm_32=False, volume_keys=False,
-                      host_volume=False, rate_441=False, stable=False, five_rates=False):
+                      host_volume=False, rate_441=False, stable=False, five_rates=False,
+                      format_display=False):
     image, _ = build_image(source, packed_usb=True)
     image_base, module_count = unpack_from("<II", image, 0x200)
     load_address, run_address, length = unpack_from("<III", image, MODULE_RECORD)
@@ -199,6 +206,7 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
     ):
         raise ValueError("Unexpected module 11 layout")
 
+    five_rates = five_rates or format_display
     stable = stable or five_rates
     rate_441 = rate_441 or stable
     host_volume = host_volume or rate_441
@@ -402,6 +410,9 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
     pack_into("<III", image, MODULE_RECORD,
               image_base + RELOCATED_OFFSET - 0x200, CODE_BASE, len(overlay))
 
+    if format_display:
+        install_format_display(image, image_base, end)
+
     # Module 11 USB context: configuration length and FS/HS pointers.
     pack_into("<III", image, 0x80804, len(config), config_hs_base, config_base)
     pack_into("<II", image, 0x80810, EXTENSION_BASE | 1, (EXTENSION_BASE + 8) | 1)
@@ -432,6 +443,8 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
             revision = 0x0214
         if five_rates:
             revision = 0x0215
+        if format_display:
+            revision = 0x0216
     elif dma_test:
         revision = 0x0204
     elif clock_test:
@@ -568,6 +581,55 @@ def widen_dma_buffers(overlay):
                 assemble("mov.w r1, #0x2000", address))
 
 
+def install_format_display(image, image_base, mod11_end_offset):
+    load_address, run_address, length = unpack_from("<III", image, MODULE9_RECORD)
+    if (
+        load_address != image_base + UI_CODE_OFFSET - 0x200
+        or run_address != UI_CODE_BASE
+        or length != UI_CODE_SIZE
+    ):
+        raise ValueError("Unexpected module 9 layout")
+
+    ui_overlay = bytearray(image[UI_CODE_OFFSET:UI_CODE_OFFSET + UI_CODE_SIZE])
+    ui_source = Path(__file__).with_name("uac_format_display.S").read_text(encoding="utf-8")
+    ui_extension = assemble_diagnostics(ui_source, UI_EXTENSION_BASE)
+
+    hooks = (
+        (0x03081C1A, "e6f7affe", UI_EXTENSION_BASE + 0),
+        (0x03081F3A, "e1f747ff", UI_EXTENSION_BASE + 4),
+        (0x03081FB6, "fef77ff9", UI_EXTENSION_BASE + 8),
+    )
+    for address, expected_hex, target in hooks:
+        offset = address - UI_CODE_BASE
+        expected = bytes.fromhex(expected_hex)
+        if ui_overlay[offset:offset + 4] != expected:
+            raise ValueError(f"Unexpected module 9 instruction at 0x{address:08X}")
+        branch = assemble(f"bl 0x{target:08x}", address)
+        if len(branch) != 4:
+            raise ValueError(f"Invalid Thumb branch at 0x{address:08X}")
+        ui_overlay[offset:offset + 4] = branch
+
+    ui_overlay.extend(ui_extension)
+    ui_overlay.extend(bytes(-len(ui_overlay) % 4))
+    if UI_CODE_BASE + len(ui_overlay) > UI_CODE_LIMIT:
+        raise ValueError("Module 9 format-display extension exceeds safe RAM limit")
+
+    mod9_offset = (mod11_end_offset + 3) & ~3
+    mod9_end = mod9_offset + len(ui_overlay)
+    if mod9_end > PADDING_END or any(image[mod9_offset:mod9_end]):
+        raise ValueError("Module 9 relocation requires zero padding")
+
+    image[mod9_offset:mod9_end] = ui_overlay
+    pack_into(
+        "<III",
+        image,
+        MODULE9_RECORD,
+        image_base + mod9_offset - 0x200,
+        UI_CODE_BASE,
+        len(ui_overlay),
+    )
+
+
 def enable_high_speed(image, out_token_handler=None):
     def replace(address, original, updated):
         offset = USB_CODE_OFFSET + address - USB_CODE_BASE
@@ -668,6 +730,11 @@ def main():
         help="Stable 5-rate UAC2 build (44.1, 48, 88.2, 96, 192 kHz; removes 176.4 kHz)",
     )
     variant.add_argument(
+        "--high-speed-format-display",
+        action="store_true",
+        help="Show active USB DAC PCM format (XXbit / XXXkHz) in top bar on 0215",
+    )
+    variant.add_argument(
         "--high-speed-recovery",
         action="store_true",
         help="Recover a stopped high-speed isochronous OUT transfer in the audio task",
@@ -700,6 +767,7 @@ def main():
         rate_441=args.high_speed_pcm32_441,
         stable=args.high_speed_stable,
         five_rates=args.high_speed_5rates,
+        format_display=args.high_speed_format_display,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     target = args.output.open("xb")
