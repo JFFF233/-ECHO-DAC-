@@ -2,10 +2,10 @@
 .cpu cortex-m3
 .thumb
 
-.equ STATE,         0x03024c78
-.equ UAC_GAIN,      0x03024b60
-.equ OUTPUT_ENABLE, 0x0302235e
-.equ PCM_WIDTH,     0x0302dd84
+.equ STATE,         __STATE__
+.equ UAC_GAIN,      __STOCK_VOL_DATA__
+.equ OUTPUT_ENABLE, __OUTPUT_ENABLE__
+.equ PCM_WIDTH,     __PCM_WIDTH__
 
 // Apply the existing 0..60 gain to each signed DMA word.
 // Divide first and scale the quotient and remainder separately. Neither

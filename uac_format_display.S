@@ -2,17 +2,17 @@
 .cpu cortex-m3
 .thumb
 
-.equ STATE,            0x03024c78
-.equ PCM_INFO,         0x0302dce8
-.equ SYS_TICK,         0x03022330
-.equ LCD_CTX,          0x030228d4
-.equ HDR_FG_PTR,       0x030222e8
-.equ HDR_BG_PTR,       0x030222ec
-.equ DRAW_TXT_FLAG,    0x03022846
+.equ STATE,            __STATE__
+.equ PCM_INFO,         __PCM_INFO__
+.equ SYS_TICK,         __SYS_TICK__
+.equ LCD_CTX,          __LCD_CTX__
+.equ HDR_FG_PTR,       __HDR_FG_PTR__
+.equ HDR_BG_PTR,       __HDR_BG_PTR__
+.equ DRAW_TXT_FLAG,    __DRAW_TXT_FLAG__
 
-.equ DISPLAY_CACHE,    0x0302f700
-.equ LAST_ACTIVE_TICK, 0x0302f704
-.equ HOLD_ACTIVE,      0x0302f708
+.equ DISPLAY_CACHE,    __DISPLAY_CACHE__
+.equ LAST_ACTIVE_TICK, __DISPLAY_CACHE__ + 4
+.equ HOLD_ACTIVE,      __DISPLAY_CACHE__ + 8
 .equ SILENCE_HOLD_TICKS, 100
 
 // Fixed four-byte branch slots patched into module 9 (USBWin).
@@ -25,7 +25,7 @@ b.w ui_tick_hook
 // title redraws immediately once the volume overlay closes.
 ui_vol_check_hook:
     push {r4, lr}
-    bl 0x0306897c
+    bl __FN_UI_CHECK_FLAG__
     cbz  r0, vol_check_done
     ldr  r1, =DISPLAY_CACHE
     mov.w r2, #0xffffffff
@@ -56,7 +56,7 @@ ui_sync_dac_title:
     sub  sp, #56
     mov  r8, r0
 
-    bl 0x030802b8
+    bl __FN_IS_PLAYING__
     uxtb r4, r0
 
     ldr  r5, =DISPLAY_CACHE
@@ -130,7 +130,7 @@ compare_cache:
     mov.w r2, #0x16c
     movs r1, #6
     movs r0, #0x64
-    bl 0x03064238
+    bl __FN_UI_FILL_RECT__
 
 skip_clear_bar:
     ldr  r0, =LCD_CTX
@@ -151,7 +151,7 @@ skip_clear_bar:
     mov.w r2, #0x108
     movs r1, #6
     movs r0, #0x70
-    bl 0x03063dcc
+    bl __FN_UI_DRAW_LOC_TEXT__
     b    restore_lcd_ctx
 
 draw_format_text:
@@ -243,7 +243,7 @@ emit_khz_suffix:
     mov  r1, r0
     add  r2, sp, #16
     movs r3, #2
-    bl 0x03063152
+    bl __FN_UI_DRAW_UTF16_TEXT__
 
 restore_lcd_ctx:
     ldr  r0, =LCD_CTX

@@ -2,11 +2,11 @@
 .cpu cortex-m3
 .thumb
 
-.equ STATE,          0x03024c78
-.equ USB_CLASS,      0x03024c1c
-.equ OUTPUT_ENABLE,  0x0302235e
-.equ PCM_WIDTH,      0x0302dd84
-.equ HOST_STATE,     0x0302f588 + 60
+.equ STATE,          __STATE__
+.equ USB_CLASS,      __USB_CLASS__
+.equ OUTPUT_ENABLE,  __OUTPUT_ENABLE__
+.equ PCM_WIDTH,      __PCM_WIDTH__
+.equ HOST_STATE,     __STREAM__ + 60
 .equ HOST_DB,        0
 .equ HOST_MUTE,      2
 .equ HOST_LOSS,      4
@@ -17,7 +17,7 @@
 // The two valid SET payload lengths also identify the control selector.
 host_set_complete:
     push {r4, lr}
-    bl   0x0307f236
+    bl   __FN_USB_EP0_GET_REQ__
     ldrh r1, [r0]
     ldrh r2, [r0, #2]
     cmp  r1, r2
@@ -69,7 +69,7 @@ send_control:
     cmp  r0, r3
     it   hi
     movhi r0, r3
-    bl   0x0307eb72
+    bl   __FN_USB_EP0_SEND__
 class_done:
     movs r0, #0
     pop.w {r3, r4, r5, r6, r7, r8, r9, pc}
@@ -91,14 +91,14 @@ unity_next:
 mute_block:
     mov  r5, r2
     lsls r1, r2, #2
-    bl   0x0305531c
+    bl   __FN_MEMSET_ZERO__
     mov  r2, r5
     b.w  count_silence
 .endif
 
-.org 0x0307fa48
+.org __HOST_VOLUME_SET_END__
 
-.org 0x0307fb04
+.org __HOST_VOLUME_SETUP__
 // The stock class dispatcher has already saved r3-r8, r9 and lr, with the
 // setup packet in r4 and bmRequestType in r2.
 host_class_setup:
@@ -128,13 +128,13 @@ control_width:
     ldrh r5, [r4, #6]
     cmp  r5, r3
     bne  stall_class
-    bl   0x0307f236
+    bl   __FN_USB_EP0_GET_REQ__
     strh r5, [r0]
     movs r1, #0
     strb r1, [r0, #12]
     ldr  r1, =(__SET_COMPLETE__ | 1)
     str  r1, [r0, #8]
-    bl   0x0307ee00
+    bl   __FN_USB_EP0_XFER__
     b    class_done
 
 read_control:
@@ -174,7 +174,7 @@ other_interface:
     cmpeq r5, #0x0a
     bne  stall_class
 ack_class:
-    bl   0x0307eeae
+    bl   __FN_USB_EP0_ACK__
     b    class_done
 stall_class:
     lsrs r0, r2, #7               // Stall the requested data direction.
@@ -182,7 +182,7 @@ stall_class:
     cbnz r1, stall_ep0
     movs r0, #1                  // No data stage has an IN status stage.
 stall_ep0:
-    bl   0x0307ee3c
+    bl   __FN_USB_EP0_STALL__
     b    class_done
 .balign 4
 volume_range:
@@ -190,9 +190,9 @@ volume_range:
 volume_range_limits:
     .short (-MAX_LOSS_DB * 256), 0, 256
 .ltorg
-.org 0x0307fbbe
+.org __HOST_VOLUME_SETUP_END__
 
-.org 0x0307fd7c
+.org __PCM_VOLUME__
 // Read the host control once per DMA block. The device keys still drive
 // the DAC's analogue volume, including the local output enable flag.
 scale_host_volume:
@@ -301,4 +301,4 @@ count_silence:
     pop  {r4, r5, r6, r7, pc}
 .endif
 .ltorg
-.org 0x0307fdfa
+.org __PCM_VOLUME_END__

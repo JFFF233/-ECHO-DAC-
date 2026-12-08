@@ -2,14 +2,14 @@
 .cpu cortex-m3
 .thumb
 
-.equ STATE,            0x03024c78
-.equ CONFIGURED,       0x03024935
-.equ STAGING,          0x0302ed88
-.equ STREAM,           0x0302f588
+.equ STATE,            __STATE__
+.equ CONFIGURED,       __CONFIGURED__
+.equ STAGING,          __STAGING__
+.equ STREAM,           __STREAM__
 .equ REQUESTED,         0
 .equ APPLIED,           4
-.equ PACKET_SIZE,      0x03024b5c
-.equ PCM_INFO,         0x0302dce8
+.equ PACKET_SIZE,      __PACKET_SIZE__
+.equ PCM_INFO,         __PCM_INFO__
 .equ DMA_BUFFER,       __DMA_BUFFER__
 .equ DMA_HALF_SHIFT,   __DMA_HALF_SHIFT__
 .equ USB,              0x60080000
@@ -20,7 +20,7 @@
 .equ DOEPINT2,          0xb48
 .equ DOEPTSIZ2,         0xb50
 .equ FIFO2,            0x60083000
-.equ HID_EP_IN,        0x03024be8
+.equ HID_EP_IN,        __HID_EP_IN__
 .equ MODES,            __MODE_TABLE__
 .equ MAX_ALTERNATE,    __MAX_ALTERNATE__
 .equ DIAGNOSTICS,      __DIAGNOSTICS__
@@ -38,7 +38,7 @@
 .equ RATE_441,         __RATE_441__
 .equ STABLE_AUDIO,     __STABLE_AUDIO__
 .if REVISED
-.equ RING,            0x03024ce8
+.equ RING,            __RING__
 .equ RX_DROPPED,       32
 .equ DMA_SHORT,        36
 .equ DMA_MASK,         40
@@ -47,7 +47,7 @@
 .endif
 
 .if HIGH_SPEED
-.equ USB_CLASS,       0x03024c1c
+.equ USB_CLASS,       __USB_CLASS__
 .equ DSTS,             0x808
 .equ HS_MODES,         __HS_MODE_TABLE__
 .equ RATE_OFFSET,      28
@@ -63,7 +63,7 @@
 .endif
 
 .if DIAGNOSTICS
-.equ DIAG_STRING,      0x03024900
+.equ DIAG_STRING,      __DIAG_STRING__
 .equ DIAG_ENABLED,     8
 .equ DIAG_ALTERNATE,   9
 .equ DIAG_CLOCKED,     10
@@ -165,7 +165,7 @@ stock_setup:
     beq.w uac2_control
 stock_setup_request:
 .endif
-    b.w  0x0307fa48
+    b.w  __FN_STOCK_SETUP__
 
 set_interface:
     ldrh r2, [r0, #6]
@@ -250,7 +250,7 @@ reply_interface:
     push {r3, lr}
     movs r0, #1
     mov  r1, sp
-    bl   0x0307eb72
+    bl   __FN_USB_EP0_SEND__
     movs r0, #0
     pop  {r3, pc}
 
@@ -274,12 +274,12 @@ set_configuration:
     cbz  r4, config_ack
     movs r0, #0x83
     ldr  r1, =HID_EP_IN
-    bl   0x0307eb00
+    bl   __FN_USB_EP_ENABLE__
 config_ack:
     pop.w {r4, lr}
 acknowledge_setup:
     push {r4, lr}
-    bl   0x0307eeae
+    bl   __FN_USB_EP0_ACK__
     movs r0, #0
     pop  {r4, pc}
 config_failed:
@@ -373,12 +373,12 @@ arm_endpoint:
     strd r3, r2, [sp]
     movs r0, #2
     mov  r1, sp
-    bl   0x0307eb00
+    bl   __FN_USB_EP_ENABLE__
     pop  {r2, r3, r4, pc}
 .else
     adds r1, #8
     movs r0, #2
-    b.w  0x0307eb00
+    b.w  __FN_USB_EP_ENABLE__
 .endif
 no_endpoint:
     bx   lr
@@ -582,7 +582,7 @@ reset_event:
     bl   publish_alternate
     mov  r0, r4
     pop.w {r4, lr}
-    b.w  0x0307fca0
+    b.w  __FN_STOCK_RESET__
 
 disconnect_event:
     push {r4, lr}
@@ -598,7 +598,7 @@ disconnect_event:
 .endif
     mov  r0, r4
     pop.w {r4, lr}
-    b.w  0x0307fca8
+    b.w  __FN_STOCK_DISCONNECT__
 
 receive_event:
 .if DIAGNOSTICS
@@ -614,7 +614,7 @@ diag_rx_dispatch:
     cmp  r1, #1
     beq  receive_audio
 stock_event:
-    b.w  0x0307fbbe
+    b.w  __FN_STOCK_EVENT__
 
 receive_audio:
     push.w {r4, r5, r6, r7, r8, lr}
@@ -747,7 +747,7 @@ expand_pcm:
     ldr  r0, [r6, #0x4c]
     mov  r1, sp
     mov  r2, r4
-    bl   0x0306613c
+    bl   __FN_PCM_EXPAND_LJ__
     add  sp, #8
 samples_ready:
 .else
@@ -771,7 +771,7 @@ expand_pcm:
     ldr  r0, [r6, #0x4c]
     mov  r1, sp
     ldrb r2, [r3, #7]
-    bl   0x0306613c
+    bl   __FN_PCM_EXPAND_LJ__
     add  sp, #8
 .if PACKED_192
 samples_ready:
@@ -784,7 +784,7 @@ samples_ready:
     b    write_ring_words
 .else
     // Original ring writer receives r7 bytes in its own staging area.
-    b.w  0x0307fc3a
+    b.w  __FN_STOCK_RING_WRITE__
 .endif
 discard_packet:
     pop.w {r4, r5, r6, r7, r8, pc}
@@ -794,7 +794,7 @@ poll_audio:
     ldr  r4, =STATE
     ldr  r5, =STREAM
 .if RECOVERY
-    bl   0x0307fbd4
+    bl   __FN_WATCH_USB__
 .endif
     ldr  r2, [r5, #REQUESTED]
     ldr  r3, [r5, #APPLIED]
@@ -810,13 +810,13 @@ poll_audio:
     movs r0, #3
     strh r0, [r4, #8]
 .else
-    bl   0x03080382
+    bl   __FN_STOCK_STOP_DMA__
 .endif
     movs r0, #5
-    bl   0x03055ebc
+    bl   __FN_DMA_IS_BUSY__
     cbnz r0, audio_idle
 .if REVISED
-    bl   0x0306656e
+    bl   __FN_AUDIO_STOP_HELPER__
 .endif
 reset_ring:
     mrs  r6, primask
@@ -846,7 +846,7 @@ stream_ready:
     cbz  r3, audio_idle
     pop.w {r4, r5, r6, lr}
     push.w {r4, r5, r6, r7, r8, lr}
-    b.w  0x03080200
+    b.w  __FN_STOCK_POLL_CONT__
 audio_idle:
     movs r0, #0
     pop  {r4, r5, r6, pc}
@@ -865,7 +865,7 @@ monitor_audio:
     ldrb r0, [r4]
     cmp  r0, #1
     bne  check_resume
-    bl   0x0307fe14
+    bl   __FN_RING_AVAIL__
 .if STABLE_AUDIO
     cmp.w r0, #0x1000
     bhs  monitor_done
@@ -876,13 +876,13 @@ monitor_audio:
     movs r0, #3
     strh r0, [r4, #8]
     movs r0, #0
-    bl   0x0306138a
+    bl   __FN_DAC_SET_VOLUME__
     b    monitor_done
 check_resume:
     cmp  r0, #3
     bne  check_paused
     movs r0, #5
-    bl   0x03055ebc
+    bl   __FN_DMA_IS_BUSY__
     cbnz r0, monitor_done
     // Discard the pre-pause audio tail once DMA is idle so pressing Play
     // never replays stale samples from before the pause.
@@ -899,12 +899,12 @@ check_resume:
 check_paused:
     cmp  r0, #2
     bne  monitor_done
-    bl   0x0307fe14
+    bl   __FN_RING_AVAIL__
     cmp.w r0, #0x4800
     bls  monitor_done
     movs r0, #1
     strb r0, [r4]
-    bl   0x030803f0
+    bl   __FN_STOCK_RESUME_DMA__
 .else
     cmp.w r0, #0x3000
     bhs  monitor_done
@@ -919,20 +919,20 @@ check_resume:
     cmp  r0, #2
     bne  monitor_done
     movs r0, #5
-    bl   0x03055ebc
+    bl   __FN_DMA_IS_BUSY__
     cbnz r0, monitor_done
-    bl   0x0307fe14
+    bl   __FN_RING_AVAIL__
     cmp.w r0, #0x6c00
     bls  monitor_done
     movs r0, #1
     strb r0, [r4]
-    bl   0x030803f0
+    bl   __FN_STOCK_RESUME_DMA__
 .endif
 monitor_done:
     movs r0, #0
     pop  {r4, pc}
 .else
-    b.w  0x03080464
+    b.w  __FN_STOCK_MONITOR__
 .endif
 skip_monitor:
     movs r0, #0
@@ -1011,7 +1011,7 @@ initialise_pcm_apply:
 // The jump from the stock caller keeps its three stacked arguments intact.
 configure_i2s:
     movw r3, #48000
-    bl   0x030560a8
+    bl   __FN_I2S_SET_RATE__
     ldr  r0, [r5, #8]
     movw r1, #48000
     cmp  r0, r1
@@ -1022,7 +1022,7 @@ configure_i2s:
     orr  r1, r1, #0x10000
     str  r1, [r0]
 i2s_configured:
-    b.w  0x030800ac
+    b.w  __FN_CLOCK_SWITCH_RET__
 .endif
 
 .if HIGH_SPEED
@@ -1084,7 +1084,7 @@ uac2_control:
     cmp  r3, #4
     bne.w reject_setup
     push {r4, lr}
-    bl   0x0307f236
+    bl   __FN_USB_EP0_GET_REQ__
     movs r1, #4
     strh r1, [r0]
     movs r1, #0
@@ -1092,7 +1092,7 @@ uac2_control:
     adr  r1, clock_set_complete
     orr  r1, r1, #1
     str  r1, [r0, #8]
-    bl   0x0307ee00
+    bl   __FN_USB_EP0_XFER__
     movs r0, #0
     pop  {r4, pc}
 
@@ -1132,7 +1132,7 @@ clock_range_reply:
     cmp  r4, #CLOCK_RANGE_LEN
     it   hi
     movhi r4, #CLOCK_RANGE_LEN
-    bl   0x0307f236
+    bl   __FN_USB_EP0_GET_REQ__
     strh r4, [r0]
     movs r1, #1
     strb r1, [r0, #12]
@@ -1148,7 +1148,7 @@ fill_clock_range:
     str  r5, [r1], #4
     subs r2, #1
     bne  fill_clock_range
-    bl   0x0307ee00
+    bl   __FN_USB_EP0_XFER__
     movs r0, #0
     pop  {r4, r5, r6, pc}
 .else
@@ -1165,13 +1165,13 @@ send_control:
     it   hi
     movhi r0, r2
     push {r4, lr}
-    bl   0x0307eb72
+    bl   __FN_USB_EP0_SEND__
     movs r0, #0
     pop  {r4, pc}
 
 clock_set_complete:
     push {r4, lr}
-    bl   0x0307f236
+    bl   __FN_USB_EP0_GET_REQ__
     ldr  r0, [r0, #4]
     ldr  r0, [r0]
 .if RATE_441
@@ -1318,9 +1318,9 @@ ring_centered:
 .if DIAGNOSTICS
     bl   diag_clock
 .endif
-    b.w  0x0308011a
+    b.w  __FN_DMA_START_CONT__
 skip_dma_start:
-    b.w  0x03080148
+    b.w  __FN_DMA_START_SKIP__
 
 .if DMA_PIPELINE
 // Prepare one full block while the other half is free or playing.
@@ -1338,21 +1338,21 @@ prepare_dma:
 .if STABLE_AUDIO
     bl   read_ring_adaptive
 .else
-    bl   0x0307fe2e
+    bl   __FN_READ_RING__
 .endif
     subs r1, r6, r0
 .else
     mov.w r1, #0x800
-    bl   0x0307fe2e
+    bl   __FN_READ_RING__
     rsbs.w r1, r0, #0x800
 .endif
     beq  prepared_block
     add  r0, r5
-    bl   0x0305531c
+    bl   __FN_MEMSET_ZERO__
 prepared_block:
     mov  r0, r5
     add.w r1, r4, #0x24
-    bl   0x0307fd7c
+    bl   __PCM_VOLUME__
     pop  {r4, r5, r6, pc}
 
 prime_dma:
@@ -1389,7 +1389,7 @@ prime_recovery:
     beq  prepare_dma
 .endif
 .endif
-    b.w  0x0307fe6e
+    b.w  __FN_FILL_DMA_ENTRY__
 
 dma_complete:
     ldr  r0, =PCM_INFO
@@ -1409,7 +1409,7 @@ dma_complete:
 .endif
     push {r4, lr}
     sub  sp, #8
-    b.w  0x0307fee2
+    b.w  __FN_DMA_COMPLETE_CONT__
 dma_complete_high_rate:
     push {r4, r5, r6, lr}
     sub  sp, #8
@@ -1420,15 +1420,15 @@ dma_complete_high_rate:
     ldr  r1, =DMA_BUFFER
     add.w r1, r1, r5, lsl #DMA_HALF_SHIFT
     str  r1, [r4, #0x20]
-    ldr  r0, =0x03024c54
-    ldr  r2, =0x0307fedf
+    ldr  r0, =__DMA_CH_CFG__
+    ldr  r2, =__DMA_COMPLETE_THUMB__
     strd r0, r2, [sp]
     ldr  r2, =0x40030024
     ldr  r3, [r4, #0x40]
     str  r3, [r4, #0x24]
     movs r0, #5
     // Reuse the channel setup and hand the already prepared buffer to DMA.
-    bl   0x030602f6
+    bl   __FN_DMA_REARM__
     ldrd r0, r1, [r4, #0x40]
     adds r0, r0, r1
     str  r0, [r4, #0x44]
@@ -1457,13 +1457,13 @@ fill_dma:
 .if STABLE_AUDIO
     bl   read_ring_adaptive
 .else
-    bl   0x0307fe2e
+    bl   __FN_READ_RING__
 .endif
     cbz  r0, no_ring_data
     rsbs.w r1, r0, #0x800
     beq  block_filled
     add  r0, r5
-    bl   0x0305531c
+    bl   __FN_MEMSET_ZERO__
 block_filled:
     ldrd r0, r1, [r4, #0x40]
     adds r0, r0, r1
@@ -1479,7 +1479,7 @@ no_ring_data:
 .else
     mov.w r1, #0x1000
 .endif
-    bl   0x0305531c
+    bl   __FN_MEMSET_ZERO__
     movs r0, #0
     pop  {r4, r5, r6, pc}
 
@@ -1680,7 +1680,7 @@ out_token_disabled:
     movs r1, #0x10
     str  r1, [r0, #0x308]
     pop  {r1, r2}
-    b.w  0x0307f72e
+    b.w  __FN_USB_OUT_TOKEN_RET__
 
 write_ring_words:
     ldrd r0, r1, [r6, #0x14]
@@ -1780,7 +1780,7 @@ read_ring_words:
     beq  read_aligned
     push {r4, r5, lr}
     mov  r2, r1
-    b.w  0x0307fe32
+    b.w  __FN_READ_RING_FALLBACK__
 read_aligned:
 .if STABLE_AUDIO
     push.w {r4, r5, r6, r7, r8, lr}
@@ -1911,7 +1911,7 @@ detail_digit:
 detail_sources:
     .word PCM_INFO + 8, PCM_INFO + 0x9c, I2S1_CKR, 0x40030000
     .word STREAM + RING_LEVEL, STREAM + RX_DROPPED, STREAM + DMA_SHORT
-    .word STREAM + DMA_MASK, 0x03024b60, USB + DOEPCTL2
+    .word STREAM + DMA_MASK, __STOCK_VOL_DATA__, USB + DOEPCTL2
 .if RECOVERY
 usb_detail_sources:
     .word USB + 0x14, USB + 0x18, USB + DOEPINT2, USB + 0x814

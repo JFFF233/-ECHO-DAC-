@@ -13,44 +13,68 @@ from unicorn.arm_const import (
     UC_ARM_REG_R3, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_FP,
     UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_PRIMASK,
 )
-from patch_echo_uac_multiformat import DMA_BUFFER_192, MODULE_RECORD
+from patch_echo_uac_multiformat import (
+    DMA_BUFFER_192, MODULE_RECORD, MODULE9_RECORD, PROFILE_V200, PROFILE_V300,
+)
 
 if "firmware_path" not in globals():
     firmware_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("UAC-96-high-speed-revised/ECHOV200.IMG")
 image = firmware_path.read_bytes()
-revision = unpack_from("<H", image, 0x8084C)[0]
-assert revision in (0x0206, 0x0207, 0x0208, 0x0209, 0x0210, 0x0211, 0x0212, 0x0213, 0x0214, 0x0215, 0x0216)
-rate_192 = revision >= 0x0208
-pcm_32 = revision >= 0x0210
-host_volume = revision >= 0x0212
-rate_441 = revision >= 0x0213
-stable_audio = revision >= 0x0214
-five_rates = revision >= 0x0215
-format_display = revision >= 0x0216
 base = unpack_from("<I", image, 0x200)[0]
 load, run_address, length = unpack_from("<III", image, MODULE_RECORD)
+if run_address == PROFILE_V200.code_base:
+    profile = PROFILE_V200
+    is_v300 = False
+elif run_address == PROFILE_V300.code_base:
+    profile = PROFILE_V300
+    is_v300 = True
+else:
+    raise ValueError(f"Unsupported module 11 runtime address: 0x{run_address:08X}")
+
+m10 = profile.m10
+m11 = profile.m11
+ram = profile.ram
+dma_ram = profile.dma_ram
+
+revision = unpack_from("<H", image, profile.foff(0x8084C))[0]
+rev_minor = revision & 0xFF
+assert revision in (
+    0x0206, 0x0207, 0x0208, 0x0209, 0x0210, 0x0211, 0x0212, 0x0213, 0x0214, 0x0215, 0x0216,
+    0x0306, 0x0307, 0x0308, 0x0309, 0x0310, 0x0311, 0x0312, 0x0313, 0x0314, 0x0315, 0x0316,
+), hex(revision)
+rate_192 = rev_minor >= 0x08
+pcm_32 = rev_minor >= 0x10
+host_volume = rev_minor >= 0x12
+rate_441 = rev_minor >= 0x13
+stable_audio = rev_minor >= 0x14
+five_rates = rev_minor >= 0x15
+format_display = rev_minor >= 0x16
+
 cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
 cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M3)
 cpu.mem_map(0x03000000, 0x100000)
 cpu.mem_map(0x40030000, 0x1000)
 cpu.mem_map(0x60080000, 0x10000)
+mod00_code_size = 179136 if is_v300 else 178416
+mod00_data_offset = 0x5938C if is_v300 else 0x590BC
+mod00_data_size = 2645 if is_v300 else 2652
 for offset, address, size in [
-    (0x297cc, 0x03050000, 178416),
-    (0x590bc, 0x03004000, 2652),
-    (0x7eaa4, 0x0307e8c0, 4216),
-    (0x7fb1c, 0x03024898, 130),
+    (0x297cc, 0x03050000, mod00_code_size),
+    (mod00_data_offset, 0x03004000, mod00_data_size),
+    (profile.usb_code_offset, profile.usb_code_base, 4216),
+    (profile.foff(0x7fb1c), ram(0x03024898), 130),
     (load-base+0x200, run_address, length),
-    (0x8073c, 0x03024b60, 279),
+    (profile.foff(0x8073c), ram(0x03024b60), 279),
 ]:
     cpu.mem_write(address,image[offset:offset+size])
 
-STATE=0x03024c78
-STREAM=0x0302f588
-RING=0x03024ce8
-MUSIC=0x0302dce8
-DMA_BUFFER=DMA_BUFFER_192 if rate_192 else 0x0302dd88
+STATE=ram(0x03024c78)
+STREAM=dma_ram(0x0302f588)
+RING=ram(0x03024ce8)
+MUSIC=ram(0x0302dce8)
+DMA_BUFFER=DMA_BUFFER_192 if rate_192 else dma_ram(0x0302dd88)
 DMA_HALF_SIZE=4096 if rate_192 else 2048
-USB_CLASS=0x03024c1c
+USB_CLASS=ram(0x03024c1c)
 USB=0x60080000
 FIFO=USB+0x3000
 CTRL=USB+0xb40
@@ -61,6 +85,13 @@ SP=0x03003e00
 END=0x03003c00
 REQUEST_BUF=0x03003800
 REGS=(UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3)
+
+FN_DMA_START = 0x0306048C if is_v300 else 0x03060220
+FN_DAC_HELPER_1 = 0x03061466 if is_v300 else 0x030611FA
+FN_HELPER_EC74 = 0x0306EF28 if is_v300 else 0x0306EC74
+FN_DAC_HELPER_2 = 0x0306133A if is_v300 else 0x030610CE
+FN_DAC_I2C_WRITE = 0x0306116C if is_v300 else 0x03060F00
+FN_AUDIO_RESUME = 0x03066E9C if is_v300 else 0x03066BA0
 
 def read(ptr,n):
     return bytes(cpu.mem_read(ptr,n))
@@ -111,25 +142,25 @@ ack_out_nak=True
 stop_ack=False
 ep_disabled=False
 
-stub(0x0307eeae, lambda: events.append(("ack",)))
-stub(0x0307eb72, lambda: events.append(("send",read(r(1),r(0)))))
+stub(m10(0x0307eeae), lambda: events.append(("ack",)))
+stub(m10(0x0307eb72), lambda: events.append(("send",read(r(1),r(0)))))
 def observe_control_transfer(*args):
     if read(r(0)+12,1)==b"\x01":
         events.append(("send_desc",half(r(0))))
-cpu.hook_add(UC_HOOK_CODE,observe_control_transfer,begin=0x0307ee00,end=0x0307ee00)
-stub(0x03080382, lambda: events.append(("stop_dma",)))
-stub(0x03055ebc, lambda: set_r(0, int(dma_busy)))
-for address in (0x030611fa, 0x0306ec74, 0x030610ce):
+cpu.hook_add(UC_HOOK_CODE,observe_control_transfer,begin=m10(0x0307ee00),end=m10(0x0307ee00))
+stub(m11(0x03080382), lambda: events.append(("stop_dma",)))
+stub(profile.fn_dma_is_busy, lambda: set_r(0, int(dma_busy)))
+for address in (FN_DAC_HELPER_1, FN_HELPER_EC74, FN_DAC_HELPER_2):
     stub(address)
 def dma():
     count=r(3)
     events.append(("dma",r(0),r(1),r(2),count,read(r(1),count*4)))
-stub(0x03060220,dma)
-stub(0x030610d2,lambda: events.append(("dac_rate",r(0))))
-stub(0x030560a8,lambda: events.append(("i2s_rate",r(3),word(cpu.reg_read(UC_ARM_REG_SP)+4))))
+stub(FN_DMA_START,dma)
+stub(profile.fn_dac_set_rate,lambda: events.append(("dac_rate",r(0))))
+stub(profile.fn_i2s_set_rate,lambda: events.append(("i2s_rate",r(3),word(cpu.reg_read(UC_ARM_REG_SP)+4))))
 if stable_audio:
-    stub(0x0306138a,lambda: events.append(("dac_vol",r(0))))
-    stub(0x03065a54,lambda: events.append(("delay",r(0))))
+    stub(profile.fn_dac_set_volume,lambda: events.append(("dac_vol",r(0))))
+    stub(profile.fn_delay_10ms,lambda: events.append(("delay",r(0))))
 
 def controller_write(uc,kind,addr,size,value,ignored):
     global ep_disabled
@@ -170,7 +201,7 @@ def setup(bm,cmd,value=0,index=0,length=0):
     cpu.mem_write(REQUEST_BUF,pack("<BBHHH",bm,cmd,value,index,length))
     return execute(word(USB_CLASS+0x18)&~1,REQUEST_BUF,USB_CLASS)
 def poll():
-    execute(0x030801fc)
+    execute(m11(0x030801fc))
 def current():
     return (word(STREAM)&255,word(STREAM+4)&255)
 def wire(values,bits):
@@ -178,22 +209,22 @@ def wire(values,bits):
 def converted(values,bits):
     return pack("<"+"i"*len(values),*(x<<(32-bits) for x in values))
 
-execute(0x0307f216)
-execute(0x0307fd00)
+execute(m10(0x0307f216))
+execute(m11(0x0307fd00))
 put(USB+0x24,147,0x00200093)
 put(USB+0x48,0,308<<16)
-EP0=0x03024934
+EP0=ram(0x03024934)
 CFG=word(EP0+0x24)
 assert CFG==USB_CLASS
 hs_config=word(CFG+0x10)
 fs_config=word(CFG+0x14)
 def set_speed(high_speed):
     put(USB+0x808,0 if high_speed else 2)
-    execute(0x0307f2dc,EP0)
+    execute(m10(0x0307f2dc),EP0)
     assert read(CFG,1)==bytes([3 if high_speed else 2])
 def request(bm,cmd,value=0,index=0,length=0):
     cpu.mem_write(EP0+0x1c,pack("<BBHHH",bm,cmd,value,index,length))
-    execute(0x0307ef60,EP0)
+    execute(m10(0x0307ef60),EP0)
 def response(expected):
     assert events[-1]==("send",expected), events[-1]
 for hs_speed in (False,True):
@@ -218,13 +249,13 @@ for hs_speed in (False,True):
             n=min(max_len,len(desc))
             assert events[-2]==("send_desc",n)
             desc[1]=dtype
-            assert read(0x0302495c,n)==desc[:n]
+            assert read(ram(0x0302495c),n)==desc[:n]
             response(bytes(desc[:min(n,64)]))
             for p in range(64,n,64):
-                execute(0x0307f250,EP0,4)
+                execute(m10(0x0307f250),EP0,4)
                 response(bytes(desc[p:min(n,p+64)]))
             if n>64:
-                execute(0x0307f250,EP0,4)
+                execute(m10(0x0307f250),EP0,4)
     request(0,9,1)
     assert read(STATE+2,1)==b"\x01" and events[-1]==("ack",)
     request(1,11,1,1)
@@ -235,14 +266,14 @@ for hs_speed in (False,True):
     if hs_speed:
         assert word(CTRL)&0x80000000==0
         put(USB+0x808,0x100)
-        execute(0x0307f710,USB+0x840,4,0x10,2,stop=0x0307f72e)
+        execute(m10(0x0307f710),USB+0x840,4,0x10,2,stop=m10(0x0307f72e))
         assert word(CTRL)&0xa0000000==0xa0000000
     request(1,11,0,1)
     assert current()[0]==0
     poll()
     assert current()==(0,0)
     request(0,9,0)
-print("Real USB firmware selected separate HS/FS configuration, opposite-speed and device qualifiers at each negotiated speed.",flush=True)
+print(f"[{profile.name}] Real USB firmware selected separate HS/FS configuration, opposite-speed and device qualifiers at each negotiated speed.",flush=True)
 
 set_speed(True)
 request(0,9,1)
@@ -260,9 +291,9 @@ if len(clock_range) > 64:
         received_range = events[-1][1]
         assert len(received_range) == 64
         for _ in range(64, len(clock_range), 64):
-            execute(0x0307f250, EP0, 4)
+            execute(m10(0x0307f250), EP0, 4)
             received_range += events[-1][1]
-        execute(0x0307f250, EP0, 4)
+        execute(m10(0x0307f250), EP0, 4)
         assert received_range == clock_range
 else:
     for ask_len in ((len(clock_range), 256) if five_rates else (len(clock_range),)):
@@ -272,16 +303,16 @@ else:
 def clock_rate(frequency):
     request(0x21,1,0x0100,0x0400,4)
     assert read(EP0,1)==b"\x03"
-    assert half(0x03024940)==4
-    epbuf=word(0x03024944)
+    assert half(ram(0x03024940))==4
+    epbuf=word(ram(0x03024944))
     put(epbuf,frequency)
-    cpu.mem_write(0x03024942,pack("<H",4))
-    execute(0x0307f250,EP0,2)
+    cpu.mem_write(ram(0x03024942),pack("<H",4))
+    execute(m10(0x0307f250),EP0,2)
     assert events[-1]==("ack",)
     assert read(EP0,1)==b"\x01"
 
 copied=[]
-stub(0x030602f6,lambda: copied.append((r(1),read(r(1),r(3)*4))))
+stub(profile.fn_dma_rearm,lambda: copied.append((r(1),read(r(1),r(3)*4))))
 if pcm_32:
     descriptors = []
     p = hs_config + 9
@@ -319,26 +350,26 @@ for rate in clock_rates:
         request(0x81,10,0,1,1)
         response(bytes([host_alt]))
         poll()
-        execute(0x0307ff56)
+        execute(m11(0x0307ff56))
         assert word(MUSIC+8)==rate and word(MUSIC+0x9c)==bits
         assert word(MUSIC+12)==rate*8
         block_size=4096 if rate>=176400 else 2048
         assert word(STATE+0x40)==block_size//4
         put(STATE+0x44,rate*2)
-        assert execute(0x03080358)==1000
+        assert execute(m11(0x03080358))==1000
         if stable_audio:
             cpu.mem_write(0x0300411a, b"\x02\x02")
             cpu.reg_write(UC_ARM_REG_R6, 0)
-            execute(0x03080088,stop=0x030800ac)
+            execute(m11(0x03080088),stop=m11(0x030800ac))
             assert events[-4:] == [("dac_vol", 0), ("i2s_rate", rate, 0x17), ("dac_rate", rate), ("delay", 1)], events[-4:]
             assert read(0x0300411a, 2) == b"\x00\x00"
         else:
-            execute(0x03080088,stop=0x030800ac)
+            execute(m11(0x03080088),stop=m11(0x030800ac))
             assert events[-1]==("i2s_rate",rate,0x17)
             assert ("dac_rate",rate) in events[-3:]
         gold=[]
         put(USB+0x808,0)
-        execute(0x0307f710,USB+0x840,4,0x10,2,stop=0x0307f72e)
+        execute(m10(0x0307f710),USB+0x840,4,0x10,2,stop=m10(0x0307f72e))
         transfers_per_sec = 8000 >> (interval - 1)
         transactions = 82 if (stable_audio and interval == 2 and rate <= 96000) else (44 if rate >= 176400 else 41)
         accum=0
@@ -354,8 +385,8 @@ for rate in clock_rates:
             gold+=samples
             rx(wire(samples,bits),mps)
             assert word(CTRL)&0x30000000==0x10000000
-            cpu.reg_write(UC_ARM_REG_FP,0x03024b5c)
-            execute(0x0307f6f8,USB+0x840,stop=0x0307f710)
+            cpu.reg_write(UC_ARM_REG_FP,ram(0x03024b5c))
+            execute(m10(0x0307f6f8),USB+0x840,stop=m10(0x0307f710))
             assert word(SIZE)==0x80000+mps and word(CTRL)>>31
         expected=converted(gold,bits)
         assert read(RING,len(expected))==expected and word(STATE+0x14)==len(expected)
@@ -364,15 +395,15 @@ for rate in clock_rates:
         if rate>48000 and bits>=24:
             put(STATE+0x24,block_size//4)
             put(STATE+0x3c,0)
-            cpu.mem_write(0x03024b60,b"\x3c\0")
+            cpu.mem_write(ram(0x03024b60),b"\x3c\0")
             cpu.mem_write(0x0302235e,b"\x01")
             cpu.reg_write(UC_ARM_REG_R5,STATE)
-            execute(0x03080116,stop=0x0308011a)
+            execute(m11(0x03080116),stop=m11(0x0308011a))
             assert read(DMA_BUFFER,block_size)==expected[:block_size]
             assert read(DMA_BUFFER+DMA_HALF_SIZE,block_size)==bytes(block_size)
             cpu.mem_write(STATE+6,b"\0\0")
             copied.clear()
-            execute(0x0307fede)
+            execute(m11(0x0307fede))
             assert copied==[(DMA_BUFFER,expected[:block_size])]
             assert read(DMA_BUFFER+DMA_HALF_SIZE,block_size)==expected[block_size:2*block_size]
         request(1,11,0,1)
@@ -415,7 +446,7 @@ print("Fixed diagnostic details returned all ten fields as bounded UTF-16 data."
 clock_rate(96000)
 request(1,11,1,1)
 poll()
-execute(0x0307ff56)
+execute(m11(0x0307ff56))
 put(STATE+0x2c,1,1)
 dma_busy=True
 request(1,11,2,1)
@@ -429,7 +460,7 @@ assert ("stop_dma",) not in events
 rx(bytes(288),294)
 assert word(STATE+0x14)==ring_before
 dma_busy=False
-stub(0x0306656e)
+stub(profile.fn_audio_stop_helper)
 poll()
 assert current()==(mode_24_96,mode_24_96) and word(STATE+0x14)==word(STATE+0x18)==0
 # Monitor a short ring while DMA is active, then resume after it stops.
@@ -438,27 +469,27 @@ put(STATE+0x2c,1,1)
 put(STATE+0x14,0x800)
 put(STATE+0x18,0)
 dma_busy=True
-execute(0x03080460)
+execute(m11(0x03080460))
 if stable_audio:
     assert read(STATE,1)==b"\x03" and half(STATE+6)==4 and half(STATE+8)==3
     assert events[-1]==("dac_vol", 0)
-    execute(0x03080460)
+    execute(m11(0x03080460))
     assert read(STATE,1)==b"\x03" and word(STATE+0x14)==0x800
     dma_busy=False
-    execute(0x03080460)
+    execute(m11(0x03080460))
     assert read(STATE,1)==b"\x02" and word(STATE+0x14)==word(STATE+0x18)==word(STATE+0x1c)==0
     put(STATE+0x14,0x5000)
-    stub(0x030803f0,lambda:events.append(("resume",)))
-    execute(0x03080460)
+    stub(m11(0x030803f0),lambda:events.append(("resume",)))
+    execute(m11(0x03080460))
     assert events[-1]==("resume",) and read(STATE,1)==b"\x01"
 else:
     assert read(STATE,1)==b"\x02" and half(STATE+6)==4
     assert half(STATE+8)==3
-    execute(0x03080460)
+    execute(m11(0x03080460))
     dma_busy=False
     put(STATE+0x14,0x7000)
-    stub(0x030803f0,lambda:events.append(("resume",)))
-    execute(0x03080460)
+    stub(m11(0x030803f0),lambda:events.append(("resume",)))
+    execute(m11(0x03080460))
     assert events[-1]==("resume",) and read(STATE,1)==b"\x01"
 print("DMA switch and underrun monitoring returned immediately while the channel was active.",flush=True)
 
@@ -476,7 +507,7 @@ for start in (0,8,0x8ff8,0x8fe0):
             put(STATE+0x14,(start+available)%0x9000)
             put(STATE+0x18,start,0)
             cpu.mem_write(DMA_BUFFER,bytes([0xac])*4096)
-            got=execute(0x0307fe2e,DMA_BUFFER,requested)
+            got=execute(m11(0x0307fe2e),DMA_BUFFER,requested)
             count=min(available,requested)
             assert got==count
             assert read(DMA_BUFFER,count)==payload[:count]
@@ -488,12 +519,12 @@ for requested in (1,7,19,2047):
     ring_data(0x8ff8,payload)
     put(STATE+0x14,(0x8ff8+len(payload))%0x9000)
     put(STATE+0x18,0x8ff8,0)
-    got=execute(0x0307fe2e,DMA_BUFFER+1,requested)
+    got=execute(m11(0x0307fe2e),DMA_BUFFER+1,requested)
     assert got==requested and read(DMA_BUFFER+1,requested)==payload[:requested]
 print("Fast ring reader preserved full, short, zero, unaligned and wrapped input behavior.",flush=True)
 # Legacy interrupt bits acknowledge without entering the audio extension.
 put(CTRL,0x1234)
-execute(0x0307f710,USB+0x840,4,0xe,2,stop=0x0307f72e)
+execute(m10(0x0307f710),USB+0x840,4,0xe,2,stop=m10(0x0307f72e))
 assert word(INT)==0xe and word(CTRL)==0x1234
 print("Shared USB handler preserved legacy endpoint error acknowledgements.",flush=True)
 
@@ -530,7 +561,7 @@ if rate_192:
             mode = hs_mode_id(32, rate)
             clock_rate(rate)
             poll()
-            execute(0x0307ff56)
+            execute(m11(0x0307ff56))
             assert current()==(mode,mode)
             assert word(MUSIC+8)==rate and word(MUSIC+0x9c)==32
         if rate_441:
@@ -545,8 +576,8 @@ if rate_192:
     # Run the stock startup path as well as the DMA callback tested above.
     request(1,11,4,1)
     poll()
-    execute(0x0307ff56)
-    if revision >= 0x0209:
+    execute(m11(0x0307ff56))
+    if rev_minor >= 0x09:
         # An odd 49-frame packet crosses the ring end after its first frame.
         start = 0x8ff8
         samples = [(-1)**i * (0x1234ff - 0x101 * i) for i in range(98)]
@@ -557,7 +588,7 @@ if rate_192:
         end = len(expected) - 8
         assert word(STATE+0x14) == end
         assert read(RING+start, 8) + read(RING, end) == expected
-        assert read(0x0302ed88, len(payload)) == payload
+        assert read(dma_ram(0x0302ed88), len(payload)) == payload
 
         # A full ring preserves the data already queued.
         put(STATE+0x18, end+8)
@@ -571,22 +602,26 @@ if rate_192:
     ring_data(0,data*2)
     put(STATE+0x14,len(data)*2)
     cpu.reg_write(UC_ARM_REG_R6,0)
-    execute(0x030800d2,stop=0x03080132)
+    execute(m11(0x030800d2),stop=m11(0x03080132))
     assert events[-1]==("dma",5,DMA_BUFFER+4096,0x40030024,1024,bytes(4096))
     assert read(DMA_BUFFER,4096)==data
 
     # Use the stock divider and DAC rate selection with modelled MMIO.
     resident_offset=0x297cc
-    restore_fns = ((0x030610d2,2),(0x030560a8,2),(0x0306138a,2)) if stable_audio else ((0x030610d2,2),(0x030560a8,2))
-    for address,length in restore_fns:
+    restore_fns = (
+        ((profile.fn_dac_set_rate,2),(profile.fn_i2s_set_rate,2),(profile.fn_dac_set_volume,2))
+        if stable_audio
+        else ((profile.fn_dac_set_rate,2),(profile.fn_i2s_set_rate,2))
+    )
+    for address,fn_len in restore_fns:
         start=resident_offset+address-0x03050000
-        cpu.mem_write(address,image[start:start+length])
+        cpu.mem_write(address,image[start:start+fn_len])
     for address in (0x03052688,0x030527d4,0x03052a10,0x0305272e,0x03052154,0x03052128,0x030526f8):
         stub(address)
     pll_selections=[]
     dac_writes=[]
     stub(0x030515ee,lambda: pll_selections.append((r(0),r(1),r(2))))
-    stub(0x03060f00,lambda: dac_writes.append((r(0),r(1))))
+    stub(FN_DAC_I2C_WRITE,lambda: dac_writes.append((r(0),r(1))))
     cpu.ctl_flush_tb()
     stock_rate_checks = (
         (
@@ -613,7 +648,7 @@ if rate_192:
         dac_writes.clear()
         pll_selections.clear()
         cpu.reg_write(UC_ARM_REG_R6, 0)
-        execute(0x03080088,stop=0x030800ac)
+        execute(m11(0x03080088),stop=m11(0x030800ac))
         assert word(0x40030000)==0x401f and word(0x40030008)==expected_ckr, (check_rate, hex(word(0x40030008)))
         assert pll_selections[-1]==expected_pll and (0x1000b, expected_dac) in dac_writes, (check_rate, pll_selections, dac_writes)
         if stable_audio:
@@ -638,7 +673,7 @@ if rate_192:
     for alternate,bits,rate,packet_size in fs_formats:
         request(1,11,alternate,1)
         poll()
-        execute(0x0307ff56)
+        execute(m11(0x0307ff56))
         assert current()==(alternate,alternate)
         assert word(MUSIC+8)==rate and word(MUSIC+0x9c)==bits
         assert word(CTRL)&0x7ff==packet_size
@@ -671,10 +706,10 @@ if pcm_32 and not host_volume:
         put(MUSIC+0x9c,bits)
         put(STATE+0x24,len(samples))
         for gain,mute,output in [(g,0,1) for g in range(61)] + [(255,0,1),(60,1,1),(60,0,0)]:
-            cpu.mem_write(0x03024b60,bytes((gain,mute)))
+            cpu.mem_write(ram(0x03024b60),bytes((gain,mute)))
             cpu.mem_write(0x0302235e,bytes((output,)))
             cpu.mem_write(DMA_BUFFER,converted(samples,bits))
-            execute(0x0307fd7c,DMA_BUFFER,STATE+0x24)
+            execute(m11(0x0307fd7c),DMA_BUFFER,STATE+0x24)
             scale = min(gain,60) if output and not mute else 0
             scaled = [(abs(x)*scale//60)*(-1 if x<0 else 1) for x in input_words]
             assert read(DMA_BUFFER,len(samples)*4) == converted(scaled,width), (bits,gain,mute,output)
@@ -688,7 +723,7 @@ if pcm_32:
     for hs in (False,True):
         cpu.mem_write(STATE+4,b"\0")
         set_speed(hs)
-        enabled = not hs or revision >= 0x0211
+        enabled = not hs or rev_minor >= 0x11
         assert read(STATE+4,1) == bytes((int(enabled),))
         for before,key,after,attenuation in (
             (60,0x10000020,61,59),
@@ -700,7 +735,7 @@ if pcm_32:
         ):
             cpu.mem_write(0x0302235e,bytes((before,)))
             dac_writes.clear()
-            execute(0x030802ce,key)
+            execute(m11(0x030802ce),key)
             assert read(0x0302235e,1) == bytes((after if enabled else before,))
             expected = [(0x90001,attenuation),(0x90002,attenuation)] if enabled and attenuation is not None else []
             assert dac_writes == expected
@@ -719,7 +754,7 @@ if host_volume:
         assert read(EP0,1) == b"\x03" and half(EP0+12) == len(data)
         cpu.mem_write(word(EP0+16),data)
         cpu.mem_write(EP0+14,pack("<H",len(data) if received is None else received))
-        execute(0x0307f250,EP0,2)
+        execute(m10(0x0307f250),EP0,2)
         if received is None or received >= len(data):
             assert events[-1] == ("ack",)
 
@@ -778,11 +813,11 @@ if host_volume:
 
     # Exercise the stock 48 kHz restart with a full audio ring. Earlier
     # monitor checks stubbed its entry point, so restore the first halfword.
-    resume = 0x030803f0
+    resume = m11(0x030803f0)
     offset = load-base+0x200+resume-run_address
     cpu.mem_write(resume,image[offset:offset+2])
     stub(0x0305094e)
-    stub(0x03066ba0)
+    stub(FN_AUDIO_RESUME)
     cpu.ctl_flush_tb()
     dma_volume_cases = (
         ((False,44100,24,5),(False,48000,16,1),(True,44100,16,1),(True,48000,16,1),
@@ -801,7 +836,7 @@ if host_volume:
             clock_rate(rate)
         request(1,11,alternate,1)
         poll()
-        execute(0x0307ff56)
+        execute(m11(0x0307ff56))
         request(0xa1,1 if hs else 0x81,VOLUME,FEATURE,2)
         response(decibels(-20))
         count = word(STATE+0x40)
@@ -826,9 +861,9 @@ if host_volume:
             cpu.mem_write(STATE+6,bytes(4))
             if rate > 48000:
                 cpu.reg_write(UC_ARM_REG_R5,STATE)
-                execute(0x03080116,stop=0x0308011a)
+                execute(m11(0x03080116),stop=m11(0x0308011a))
                 copied.clear()
-            execute(0x0307fede)
+            execute(m11(0x0307fede))
             actual = copied[-1][1] if rate > 48000 else events[-1][-1]
             assert actual == gold, (hs,rate,bits,db,mute,local_enabled)
             assert word(STATE+0x34) == scaled.count(0)
@@ -839,7 +874,7 @@ if host_volume:
             execute(resume)
             dma_event = next(e for e in reversed(events) if e[0] == "dma")
             assert dma_event[-1] == bytes(count*4)
-            execute(0x0307fede)
+            execute(m11(0x0307fede))
             assert events[-1][-1] == gold
         request(1,11,0,1)
         poll()
@@ -852,7 +887,7 @@ if stable_audio:
     clock_rate(192000)
     request(1,11,5,1)
     poll()
-    execute(0x0307ff56)
+    execute(m11(0x0307ff56))
     write_host_control(VOLUME, decibels(0))
     write_host_control(MUTE, b"\x00")
     cpu.mem_write(0x0302235e, b"\x01")
@@ -865,7 +900,7 @@ if stable_audio:
     put(STATE+0x3c, 0)
     cpu.mem_write(STATE+6, bytes(4))
     cpu.reg_write(UC_ARM_REG_R5, STATE)
-    execute(0x03080116, stop=0x0308011a)
+    execute(m11(0x03080116), stop=m11(0x0308011a))
     # Centering set read_pos = 0x8800 - 0x4800 = 0x4000, then prime_dma read 0x1000 -> read_pos = 0x5000.
     assert word(STATE+0x18) == 0x5000, hex(word(STATE+0x18))
     assert read(DMA_BUFFER, 0x1000) == ring_bytes[0x4000:0x5000]
@@ -873,21 +908,21 @@ if stable_audio:
     put(STATE+0x14, 0x7800, 0)
     put(STATE+0x3c, 0)
     copied.clear()
-    execute(0x0307fede)
+    execute(m11(0x0307fede))
     assert word(STATE+0x18) == 0x1008, hex(word(STATE+0x18))
     assert read(DMA_BUFFER + DMA_HALF_SIZE, 0x1000) == ring_bytes[8:0x1008]
     # 3. Negative clock drift (avail = 0x1800 in [0x1400, 0x2000)): duplicates last stereo frame.
     put(STATE+0x14, 0x1800, 0)
     put(STATE+0x3c, 0)
     copied.clear()
-    execute(0x0307fede)
+    execute(m11(0x0307fede))
     assert word(STATE+0x18) == 0x0ff8, hex(word(STATE+0x18))
     expected_dup = ring_bytes[0:0x0ff8] + ring_bytes[0x0ff0:0x0ff8]
     assert read(DMA_BUFFER + DMA_HALF_SIZE, 0x1000) == expected_dup
     # 4. Normal band (avail = 0x4800 in [0x2000, 0x7000]): bit-perfect unmodified read.
     put(STATE+0x14, 0x4800, 0)
     put(STATE+0x3c, 0)
-    execute(0x0307fede)
+    execute(m11(0x0307fede))
     assert word(STATE+0x18) == 0x1000, hex(word(STATE+0x18))
     assert read(DMA_BUFFER + DMA_HALF_SIZE, 0x1000) == ring_bytes[0:0x1000]
     request(1,11,0,1)
@@ -896,43 +931,56 @@ if stable_audio:
 
 if format_display:
     from extract_echo import rockchip_crc32
-    from patch_echo_uac_multiformat import MODULE9_RECORD, PADDING_END, UI_CODE_BASE, UI_CODE_LIMIT
 
     assert unpack_from("<I", image, len(image) - 4)[0] == rockchip_crc32(memoryview(image)[:-4])
     mod9_load, mod9_run, mod9_len = unpack_from("<III", image, MODULE9_RECORD)
     mod9_offset = mod9_load - base + 0x200
     mod11_offset = load - base + 0x200
-    assert mod9_run == UI_CODE_BASE
-    assert mod9_run + mod9_len <= UI_CODE_LIMIT
+    assert mod9_run == profile.ui_code_base
+    assert mod9_run + mod9_len <= profile.ui_code_limit
     assert mod9_offset >= mod11_offset + length
-    assert mod9_offset + mod9_len <= PADDING_END
+    assert mod9_offset + mod9_len <= profile.padding_end
 
     cpu.mem_write(mod9_run, image[mod9_offset:mod9_offset + mod9_len])
-    cpu.mem_write(0x03047670, image[0x000824CC:0x000824CC + 40])
+    if is_v300:
+        cpu.mem_write(0x03047678, image[0x000842E8:0x000842E8 + 41])
+    else:
+        cpu.mem_write(0x03047670, image[0x000824CC:0x000824CC + 40])
 
     ui_flags = set()
     ui_events = []
 
-    for addr in (
-        0x03063cf8, 0x03063cca, 0x03063f82, 0x03064b26,
-        0x03064282, 0x0306471e, 0x030657c0,
-    ):
+    ui_noop_stubs = (
+        (0x03063fa8, 0x03063f7a, 0x03064232, 0x03064de2,
+         0x03064532, 0x030649dc, 0x03065aa6)
+        if is_v300
+        else (0x03063cf8, 0x03063cca, 0x03063f82, 0x03064b26,
+              0x03064282, 0x0306471e, 0x030657c0)
+    )
+    for addr in ui_noop_stubs:
         stub(addr)
 
-    stub(0x03064fac, lambda: ui_events.append(("reel", r(0), r(1), r(2))))
-    stub(0x03065022, lambda: ui_events.append(("icon", r(0), r(1), r(2))))
-    stub(0x0306891c, lambda: ui_flags.add(r(0)))
+    fn_ui_draw_reel = 0x03065268 if is_v300 else 0x03064fac
+    fn_ui_draw_icon = 0x030652de if is_v300 else 0x03065022
+    fn_ui_set_flag = 0x03068c18 if is_v300 else 0x0306891c
+    fn_ui_check_clear = 0x03068c34 if is_v300 else 0x03068938
+    fn_usb_win_paint = 0x030820a2 if is_v300 else 0x03081b56
+    charging_pc_str = 0xeb if is_v300 else 0x176
+
+    stub(fn_ui_draw_reel, lambda: ui_events.append(("reel", r(0), r(1), r(2))))
+    stub(fn_ui_draw_icon, lambda: ui_events.append(("icon", r(0), r(1), r(2))))
+    stub(fn_ui_set_flag, lambda: ui_flags.add(r(0)))
     def check_and_clear_msg():
         flag = r(0)
         present = flag in ui_flags
         ui_flags.discard(flag)
         set_r(0, int(present))
-    stub(0x03068938, check_and_clear_msg)
-    stub(0x0306897c, lambda: set_r(0, int(r(0) in ui_flags)))
-    stub(0x03064238, lambda: ui_events.append((
+    stub(fn_ui_check_clear, check_and_clear_msg)
+    stub(profile.fn_ui_check_flag, lambda: set_r(0, int(r(0) in ui_flags)))
+    stub(profile.fn_ui_fill_rect, lambda: ui_events.append((
         "clear", r(0), r(1), r(2), r(3), word(cpu.reg_read(UC_ARM_REG_SP)),
     )))
-    stub(0x03063dcc, lambda: ui_events.append((
+    stub(profile.fn_ui_draw_loc_text, lambda: ui_events.append((
         "loc", r(0), r(1), r(2), r(3),
         word(cpu.reg_read(UC_ARM_REG_SP)),
         word(cpu.reg_read(UC_ARM_REG_SP) + 4),
@@ -950,7 +998,7 @@ if format_display:
             read(0x03022846, 1)[0], half(0x030228d4), half(0x030228d6),
         ))
 
-    stub(0x03063152, observe_custom_text)
+    stub(profile.fn_ui_draw_utf16_text, observe_custom_text)
     cpu.ctl_flush_tb()
 
     def setup_ui_env(dac_mode=1, theme=0, fg=0xFFFF, bg=0x528A):
@@ -962,12 +1010,12 @@ if format_display:
         cpu.mem_write(0x030222ec, pack("<H", bg))
         cpu.mem_write(0x030228d4, pack("<HH", 0x1234, 0x5678))
         cpu.mem_write(0x03022846, b"\x00")
-        put(0x03047696, 0)
+        put(0x03047694, 0)
 
     def run_ui_tick(tick):
         put(0x03022330, tick)
         ui_events.clear()
-        execute(0x03081b56)
+        execute(fn_usb_win_paint)
         return list(ui_events)
 
     # 1. Initial idle full redraw -> draws 0xE3 ("USB音频解码"); subsequent idle tick draws nothing.
@@ -1071,15 +1119,43 @@ if format_display:
     assert any(e[0] == "text" and e[3] == "32bit / 192kHz" for e in ev_after_vol), ev_after_vol
 
     # With 0x26 full redraw flag while playing: draws "32bit / 192kHz" directly once (never flashes 0xE3)
-    # and preserves LCD_CTX fg/bg for the subsequent charging-mode text at 0x03081f6c.
+    # and preserves LCD_CTX fg/bg for the subsequent charging-mode text.
     ui_flags.add(0x26)
     ev_full = run_ui_tick(1310)
     ui_flags.discard(0x26)
     assert ev_full.count(("clear", 0x64, 6, 0x16c, 0x16, 0x528A)) == 1, ev_full
     assert [e for e in ev_full if e[0] == "text"][0][3] == "32bit / 192kHz", ev_full
     assert not any(e[0] == "loc" and e[6] == 0xe3 for e in ev_full), ev_full
-    charging_ev = [e for e in ev_full if e[0] == "loc" and e[6] == 0x176]
+    charging_ev = [e for e in ev_full if e[0] == "loc" and e[6] == charging_pc_str]
     assert len(charging_ev) == 1 and charging_ev[0][7:9] == (0xFFFF, 0x528A), charging_ev
+
+    if is_v300:
+        # 5b. V3.0.0 UAC Charging Mode overlay (flag 0x89): draws 0xE9 ("UAC充电模式") and
+        #     invalidates DISPLAY_CACHE; closing overlay restores "32bit / 192kHz".
+        ui_flags.add(0x89)
+        ui_flags.add(0x26)
+        ev_chg = run_ui_tick(1320)
+        ui_flags.discard(0x26)
+        assert any(e[0] == "loc" and e[6] == 0xe9 for e in ev_chg), ev_chg
+        assert not any(e[0] == "text" for e in ev_chg), ev_chg
+        assert word(0x0302f700) == 0xFFFFFFFF
+        ui_flags.discard(0x89)
+        ev_after_chg = run_ui_tick(1321)
+        assert ("clear", 0x64, 6, 0x16c, 0x16, 0x528A) in ev_after_chg, ev_after_chg
+        assert any(e[0] == "text" and e[3] == "32bit / 192kHz" for e in ev_after_chg), ev_after_chg
+
+        # 5c. V3.0.0 Stellar Green theme (theme=2): full redraw + reel animation without top-bar flicker.
+        setup_ui_env(dac_mode=1, theme=2, fg=0xFFFF, bg=0x11E6)
+        ui_flags.add(0x26)
+        ev_green = run_ui_tick(1330)
+        ui_flags.discard(0x26)
+        assert ev_green.count(("clear", 0x64, 6, 0x16c, 0x16, 0x11E6)) == 1, ev_green
+        assert any(e[0] == "text" and e[3] == "32bit / 192kHz" and e[6:8] == (0xFFFF, 0x11E6) for e in ev_green), ev_green
+        assert any(e[0] == "loc" and e[6] == 0xeb and e[2] == 0x28 for e in ev_green), ev_green
+        assert any(e[0] == "reel" and e[3] == 0x3d for e in ev_green), ev_green
+        ev_green_next = run_ui_tick(1340)
+        assert not any(e[0] in ("clear", "loc", "text") for e in ev_green_next), ev_green_next
+        assert any(e[0] == "reel" and e[3] == 0x3d for e in ev_green_next), ev_green_next
 
     # 6. Non-DAC USB Data mode -> does not touch DISPLAY_CACHE or draw format text.
     put(0x0302f700, 0x11223344)
@@ -1089,5 +1165,3 @@ if format_display:
     assert word(0x0302f700) == 0x11223344
     assert not any(e[0] == "text" for e in ev_data), ev_data
     print("Module 9 USB DAC top-bar format display verification passed across all 15 formats and UI transitions.", flush=True)
-
-

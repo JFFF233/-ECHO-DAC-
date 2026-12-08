@@ -1,6 +1,6 @@
 # SNOWSKY ECHO USB DAC · 32 位 / 192 kHz
 
-这是基于 SNOWSKY ECHO V2.0.0 的社区固件补丁。它把 USB DAC 的双声道 PCM 输入从原厂的 16 位／48 kHz 扩展到最高 32 位／192 kHz，并支持 44.1／88.2 kHz 与 48／96／192 kHz 采样率。当前测试版的 USB 设备修订号为 `0x0216`。
+这是基于 SNOWSKY ECHO V2.0.0 / V3.0.0 的社区固件补丁。它把 USB DAC 的双声道 PCM 输入从原厂的 16 位／48 kHz 扩展到最高 32 位／192 kHz，并支持 44.1／88.2 kHz 与 48／96／192 kHz 采样率。当前测试版的 USB 设备修订号为 `0x0216`（基于 V2.0.0）与 `0x0316`（基于 V3.0.0）。
 
 ## 支持的格式
 
@@ -41,25 +41,39 @@
 - 暂停或待机时，恢复原厂本地化提示（如 `USB音频解码`）；曲目切换导致的 1 秒内短静音保持显示当前格式，调节 `UAC音量` 弹窗后自动恢复，无需重绘磁带动画区域。
 - 设备修订号升级为 `0x0216`。
 
-## 构建 0216
+## 0316 · 合并官方 V3.0.0 固件
 
-1. 从飞傲下载 **SNOWSKY ECHO V2.0.0**，将解压得到的 `ECHOV200.IMG` 放在仓库根目录。构建脚本会验证原厂镜像的 SHA-256。 [飞傲 V2.0.0 下载页](https://www.fiio.com/newsinfo/1151351.html)
+0316 将 0216 的全部 USB DAC 补丁（32 位／192 kHz、五档采样率、主机音量与静音、0214 稳定性修复、USB 停流看门狗恢复与顶部输出格式显示）完整移植到官方 **SNOWSKY ECHO V3.0.0** 固件之上，同时保留官方 V3.0.0 的全部新增特性（星瀚绿主题、目录文件名排序、FLAC 不同 `block_size` 解码兼容性优化、UAC 模式单击菜单键切换充电模式）：
+
+- 完整适配 V3.0.0 重排后的模块 0／9／10／11 运行地址、数据区与 BSS 布局。
+- 挂接模块 9 新增的 **UAC 充电模式弹窗（`flag 0x89`）**，打开菜单切换充电模式时自动失效格式显示缓存并在关闭后无闪烁恢复当前格式。
+- 适配 **星瀚绿主题（`theme=2`）** 的 DAC 界面与磁带动画布局，顶部格式显示与充电模式文本、磁带动画零重叠、零闪烁。
+- 设备修订号升级为 `0x0316`，构建脚本根据输入镜像 SHA-256 自动识别 V2.0.0 与 V3.0.0（V2.0.0 构建结果与原 0216 逐字节一致）。
+
+## 构建 0216 / 0316
+
+1. 从飞傲下载 **SNOWSKY ECHO V2.0.0**（`ECHOV200.IMG`）或 **V3.0.0**（`ECHOV300.IMG`）。构建脚本会自动验证原厂镜像的 SHA-256 并选择对应地址配置。 [飞傲 V2.0.0 下载页](https://www.fiio.com/newsinfo/1151351.html)
 2. 在仓库根目录运行以下命令。Windows x64 上使用 Python 3.14 和 Keystone 0.9.2 完成了复现。
 
 ```sh
 python -m pip install keystone-engine==0.9.2
+# 基于 V3.0.0 构建 0316
+python -B patch_echo_uac_multiformat.py --high-speed-format-display "ECHO V3.0.0/ECHOV300.IMG" build/ECHOV300.IMG
+# 基于 V2.0.0 构建 0216
 python -B patch_echo_uac_multiformat.py --high-speed-format-display ECHOV200.IMG build/ECHOV200.IMG
 ```
 
 | 镜像 | SHA-256 |
 | --- | --- |
 | 原厂 V2.0.0 | `c6a3b6c86b141c0a428771f8a611fbd44cc12d561acb033a98640b0bf24f8d57` |
+| 原厂 V3.0.0 | `823d03d566c881ecc0b6ee68cd595763020300726738a63463ab342f72919cb0` |
 | 补丁 0211 | `c459f87f4ca9bfd7239dc600ec3c098d0dc06abbf8b88e6576c161d57acb7dde` |
 | 补丁 0212 | `d9fbfdf4ae313a6c185f935057d2af51db2fa21226c5dcabaa216dace9c30450` |
 | 补丁 0213 | `f28b6bb691b3c8bd78637b4ea1ea4351c4e3aba2a5455a2e508ba78bd8cff124` |
 | 补丁 0214 | `be3cca64793cb115e05e5f8ec1cb5ee53c16f1121dd3a647b5f1399862ddcb77` |
 | 补丁 0215 | `0ccf929a1e45e080ce7c6e8dace452502dd9e30bd82deaf9e013bf2d9dd2c81c` |
-| 补丁 0216 | `30490afd5e425790a64c1d7a925da154cf2f6d56e4206823197326884dfab085` |
+| 补丁 0216（V2.0.0） | `30490afd5e425790a64c1d7a925da154cf2f6d56e4206823197326884dfab085` |
+| 补丁 0316（V3.0.0） | `83b90ad2044787523a9b26c6ca8618170a058a0cc064b3437fda3265b964a995` |
 
 ## 更新与回退
 

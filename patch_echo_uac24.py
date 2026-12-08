@@ -7,6 +7,9 @@ from extract_echo import rockchip_crc32
 
 
 STOCK_SHA256 = "c6a3b6c86b141c0a428771f8a611fbd44cc12d561acb033a98640b0bf24f8d57"
+STOCK_SHA256_V300 = "823d03d566c881ecc0b6ee68cd595763020300726738a63463ab342f72919cb0"
+V300_MODULE11_FILE_DELTA = 0x814B8 - 0x7FBA0  # 0x1918
+V300_PACKED_BL_REPLACEMENT = "82b00620b7fbf0f70097f06c69461822ff00e6f7bcf902b029e7"
 
 # In-place changes to module 11 of the stock ECHOV200.IMG. Every tuple has
 # the image offset, original bytes, and replacement bytes. Module placement
@@ -94,18 +97,28 @@ PACKED_USB_EDITS = (
 
 
 def build_image(source, *, packed_usb=False):
-    if hashlib.sha256(source).hexdigest() != STOCK_SHA256:
-        raise ValueError("Expected the stock SNOWSKY ECHO V2.0.0 image")
+    digest = hashlib.sha256(source).hexdigest()
+    if digest == STOCK_SHA256:
+        delta = 0
+        is_v300 = False
+    elif digest == STOCK_SHA256_V300:
+        delta = V300_MODULE11_FILE_DELTA
+        is_v300 = True
+    else:
+        raise ValueError("Expected the stock SNOWSKY ECHO V2.0.0 or V3.0.0 image")
 
     patched = bytearray(source)
     edits = EDITS + (PACKED_USB_EDITS if packed_usb else ())
     for offset, old_hex, new_hex in edits:
+        if is_v300 and offset == 0x00080034:
+            new_hex = V300_PACKED_BL_REPLACEMENT
+        target_offset = offset + delta
         original = bytes.fromhex(old_hex)
         replacement = bytes.fromhex(new_hex)
-        end = offset + len(original)
-        if len(original) != len(replacement) or patched[offset:end] != original:
-            raise ValueError(f"Patch precondition failed at 0x{offset:08X}")
-        patched[offset:end] = replacement
+        end = target_offset + len(original)
+        if len(original) != len(replacement) or patched[target_offset:end] != original:
+            raise ValueError(f"Patch precondition failed at 0x{target_offset:08X}")
+        patched[target_offset:end] = replacement
 
     checksum = rockchip_crc32(memoryview(patched)[:-4])
     struct.pack_into("<I", patched, len(patched) - 4, checksum)

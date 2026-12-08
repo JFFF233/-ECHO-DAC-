@@ -3,9 +3,9 @@
 .thumb
 
 .equ USB,           0x60080000
-.equ STREAM,        0x0302f588
-.equ USB_CLASS,     0x03024c1c
-.equ TICK,          0x03022330
+.equ STREAM,        __STREAM__
+.equ USB_CLASS,     __USB_CLASS__
+.equ TICK,          __SYS_TICK__
 .equ LAST_PACKET,   48
 .equ LAST_TICK,     52
 .equ PHASE,         56
@@ -58,10 +58,10 @@ recovery_cancel:
     beq  recovery_done
     b    recovery_clear
 .ltorg
-.org 0x0307FC78
+.org __RECOVERY_FIRST_END__
 
 // Leave the live event dispatch and ring/volume code between the bodies.
-.org 0x0307FE72
+.org __RECOVERY_SECOND_START__
 recovery_phase:
     ldr  r1, [r5, #LAST_TICK]
     subs r1, r6, r1
@@ -86,7 +86,7 @@ wait_endpoint_disabled:
     tst  r0, #2
     beq  recovery_done
     ldrb r0, [r5]
-    bl   0x0308050c
+    bl   __FN_ARM_CURRENT_EP__
 recovery_clear:
     ldr  r0, [r4, #0x804]
     bic  r0, r0, #0x600
