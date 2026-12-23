@@ -1,0 +1,28 @@
+[package]
+name = "echo-cue-studio"
+version = "1.0.0"
+edition = "2021"
+description = "ECHO MINI 0328 Lossless Album FLAC+CUE Merger with Apple Liquid Glass UI"
+
+[[bin]]
+name = "EchoCueStudio"
+path = "src/main.rs"
+
+[dependencies]
+tao = "0.32"
+wry = "0.50"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+claxon = "0.4"
+flacenc = "0.5"
+hound = "3.5"
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "webp"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

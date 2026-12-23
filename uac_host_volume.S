@@ -13,6 +13,7 @@
 .equ MAX_LOSS_DB,    96
 .equ UNITY_GAIN,     1 << 30
 .equ STABLE_AUDIO,   __STABLE_AUDIO__
+.equ OPT_AUDIO,      __OPT_AUDIO__
 
 // The two valid SET payload lengths also identify the control selector.
 host_set_complete:
@@ -91,7 +92,11 @@ unity_next:
 mute_block:
     mov  r5, r2
     lsls r1, r2, #2
+.if OPT_AUDIO
+    bl   __OPT_MEMSET_ZERO__
+.else
     bl   __FN_MEMSET_ZERO__
+.endif
     mov  r2, r5
     b.w  count_silence
 .endif
@@ -214,6 +219,25 @@ scale_host_volume:
     cbz  r7, count_silence
     cmp  r6, #0
     beq.w unity_fast
+.if OPT_AUDIO
+    // Full 32-bit nearest-integer rounded attenuation: preserves the low
+    // bits for 16/24-bit streams on the 32-bit I2S/CS43198 path with no
+    // sign-dependent branch.
+    lsls r3, r3, #1
+scale_sample:
+    ldr  r1, [r0]
+    smull ip, r1, r1, r3
+    adds.w ip, ip, #0x40000000
+    adc  r1, r1, #0
+    lsls.w ip, ip, #1
+    adc.w r1, r1, r1
+    str  r1, [r0], #4
+    cbnz r1, next_sample
+    adds r5, #1
+next_sample:
+    subs r7, #1
+    bne  scale_sample
+.else
     ldr  r1, =PCM_WIDTH
     ldrb r6, [r1]
     and  r6, r6, #16              // Bit 4 is set for 16 and 24 bits.
@@ -237,6 +261,7 @@ store_sample:
 next_sample:
     subs r7, #1
     bne  scale_sample
+.endif
 count_silence:
     str  r5, [r4, #0x34]
     subs r2, r2, r5

@@ -37,6 +37,17 @@
 .equ HOST_VOLUME,      __HOST_VOLUME__
 .equ RATE_441,         __RATE_441__
 .equ STABLE_AUDIO,     __STABLE_AUDIO__
+.equ OPT_AUDIO,        __OPT_AUDIO__
+.equ FEATURES,         __FEATURES__
+.equ ALT_24IN32,       __ALT_24IN32__
+.equ OUTPUT_ENABLE,    __OUTPUT_ENABLE__
+.equ SYS_TICK,         __SYS_TICK__
+.equ DISPLAY_CACHE,    __DISPLAY_CACHE__
+.equ HUD_CACHE,        DISPLAY_CACHE + 12
+.equ VU_PEAK_LR,       DISPLAY_CACHE + 16
+.equ HID_STATE,        DISPLAY_CACHE + 32
+.equ HID_RELEASE_TICK, DISPLAY_CACHE + 36
+.equ HID_TOAST_TICK,   DISPLAY_CACHE + 40
 .if REVISED
 .equ RING,            __RING__
 .equ RX_DROPPED,       32
@@ -187,7 +198,9 @@ change_streaming:
     cmp  r1, #3
     bne  full_speed_alternate
 .if RATE_192
-.if PCM_32
+.if ALT_24IN32
+    cmp  r0, #4
+.elseif PCM_32
     cmp  r0, #5
 .else
     cmp  r0, #4
@@ -403,7 +416,14 @@ no_high_speed_endpoint:
 high_speed_mode:
     cbz  r0, high_speed_mode_done
     ldrb r2, [r1, #RATE_OFFSET]
-.if RATE_441
+.if ALT_24IN32
+    cmp  r0, #3
+    it   hi
+    movhi r0, #3
+    orr.w r0, r2, r0, lsl #3
+high_speed_mode_done:
+    bx   lr
+.elseif RATE_441
     cmp  r0, #5
     beq  high_speed_32_mode
     cmp  r0, #2
@@ -579,6 +599,11 @@ reset_event:
     ldr  r1, =STREAM
     strb r0, [r1, #HOST_ALTERNATE]
 .endif
+.if FEATURES
+    ldr  r1, =DISPLAY_CACHE
+    str  r0, [r1, #16]
+    strb r0, [r1, #32]
+.endif
     bl   publish_alternate
     mov  r0, r4
     pop.w {r4, lr}
@@ -591,6 +616,11 @@ disconnect_event:
 .if RATE_192
     ldr  r1, =STREAM
     strb r0, [r1, #HOST_ALTERNATE]
+.endif
+.if FEATURES
+    ldr  r1, =DISPLAY_CACHE
+    str  r0, [r1, #16]
+    strb r0, [r1, #32]
 .endif
     bl   publish_alternate
 .if DIAGNOSTICS
@@ -617,6 +647,120 @@ stock_event:
     b.w  __FN_STOCK_EVENT__
 
 receive_audio:
+.if OPT_AUDIO
+    push.w {r4, r5, r6, r7, r8, lr}
+    ldr  r6, =STATE
+    uxth r7, r2
+    ldr  r5, =STREAM
+    ldr  r8, [r5, #REQUESTED]
+    uxtb r3, r8
+    cmp  r3, #0
+    beq  rx_drain_discard
+    ldr  r0, =USB_CLASS
+    ldrb r0, [r0]
+    cmp  r0, #3
+    bne  rx_size_fs
+    lsrs r4, r3, #3
+    adds r4, #1
+    lsls r4, #3
+    ldr  r0, =PACKET_SIZE
+    ldrh r2, [r0]
+    b    rx_check_packet
+rx_size_fs:
+    ldr  r0, =MODES
+    add.w r3, r0, r3, lsl #MODE_SHIFT
+    ldrh r2, [r3, #4]
+    ldrb r4, [r3, #7]
+    ldr  r0, =USB
+    orr  r1, r2, #0x80000
+    str  r1, [r0, #DOEPTSIZ2]
+    ldrb r1, [r6, #3]
+    eor  r1, r1, #1
+    strb r1, [r6, #3]
+    ldr  r1, [r0, #DOEPCTL2]
+    bic  r1, r1, #0x30000000
+    ldrb.w ip, [r6, #3]
+    tst.w ip, #1
+    ite  ne
+    orrne r1, r1, #0x20000000
+    orreq r1, r1, #0x10000000
+    orr  r1, r1, #0x04000000
+    str  r1, [r0, #DOEPCTL2]
+rx_check_packet:
+.if DIAGNOSTICS
+    ldr  r0, [r5, #DIAG_RX]
+    adds r0, #1
+    str  r0, [r5, #DIAG_RX]
+    ldr  r0, [r5, #DIAG_MAX]
+    cmp  r7, r0
+    it   hi
+    strhi r7, [r5, #DIAG_MAX]
+.endif
+    cmp  r7, r2
+    bhi  rx_drain_discard
+    ldr  r1, [r5, #APPLIED]
+    cmp  r1, r8
+    bne  rx_drain_discard
+    lsrs r1, r4, #2
+    udiv r3, r7, r1
+    cmp  r3, #0
+    beq  rx_drain_discard
+    ldrd r0, r2, [r6, #0x14]
+    subs r2, r2, r0
+    it   le
+    addle.w r2, r2, #0x9000
+    subs r2, #8
+    lsls r1, r3, #3
+    cmp  r2, r1
+    blo  rx_ring_full
+.if DIAGNOSTICS
+    ldr  r1, [r5, #DIAG_READY]
+    adds r1, #1
+    str  r1, [r5, #DIAG_READY]
+.endif
+    add.w r8, r7, #3
+    lsr.w r8, r8, #2
+    mov  r7, r3
+    ldr  r1, =FIFO2
+    ldr  r2, =RING
+    cmp  r4, #24
+    beq  rx_go_24
+    bhi  rx_go_32
+    sub.w r8, r8, r7
+    bl   __OPT_RX16__
+    b    rx_finish
+rx_go_24:
+    add.w r3, r7, r7, lsl #1
+    adds r3, #1
+    lsrs r3, r3, #1
+    sub.w r8, r8, r3
+    bl   __OPT_RX24__
+    b    rx_finish
+rx_go_32:
+    sub.w r8, r8, r7, lsl #1
+    bl   __OPT_RX32__
+rx_finish:
+    str  r0, [r6, #0x14]
+    cmp.w r8, #0
+    beq  rx_done
+    mov  r2, r8
+    b    rx_drain_words
+rx_ring_full:
+    ldr  r0, [r5, #RX_DROPPED]
+    adds r0, #1
+    str  r0, [r5, #RX_DROPPED]
+rx_drain_discard:
+    adds r2, r7, #3
+    lsrs r2, r2, #2
+    cbz  r2, rx_done
+    ldr  r1, =FIFO2
+rx_drain_words:
+    ldr  r3, [r1]
+    subs r2, #1
+    bne  rx_drain_words
+rx_done:
+    pop.w {r4, r5, r6, r7, r8, pc}
+.else
     push.w {r4, r5, r6, r7, r8, lr}
 .if !PACKED_192
     movs r4, #1
@@ -788,6 +932,7 @@ samples_ready:
 .endif
 discard_packet:
     pop.w {r4, r5, r6, r7, r8, pc}
+.endif
 
 poll_audio:
     push {r4, r5, r6, lr}
@@ -795,6 +940,23 @@ poll_audio:
     ldr  r5, =STREAM
 .if RECOVERY
     bl   __FN_WATCH_USB__
+.endif
+.if FEATURES
+    // Non-blocking HID media key release: wait 3 ticks (~30 ms) so the host
+    // polls EP3 IN (2 ms interval) and sees the press before releasing.
+    ldr  r0, =DISPLAY_CACHE
+    ldrb r1, [r0, #32]
+    cbz  r1, poll_hid_done
+    ldr  r2, =SYS_TICK
+    ldr  r2, [r2]
+    ldr  r3, [r0, #36]
+    subs r2, r2, r3
+    bmi  poll_hid_done
+    movs r1, #0
+    strb r1, [r0, #32]
+    movs r0, #8
+    bl   __FN_HID_SEND__
+poll_hid_done:
 .endif
     ldr  r2, [r5, #REQUESTED]
     ldr  r3, [r5, #APPLIED]
@@ -952,6 +1114,13 @@ initialise_pcm:
     lsrs r1, r1, #3
     adds r1, #1
     lsls r1, #3
+.if ALT_24IN32
+    ldr  r0, =STREAM
+    ldrb r0, [r0, #HOST_ALTERNATE]
+    cmp  r0, #3
+    it   eq
+    moveq r1, #24
+.endif
     b    initialise_pcm_apply
 initialise_pcm_fs:
     ldr  r0, =MODES
@@ -1325,6 +1494,228 @@ skip_dma_start:
 .if DMA_PIPELINE
 // Prepare one full block while the other half is free or playing.
 prepare_dma:
+.if OPT_AUDIO
+    push.w {r4, r5, r6, r7, r8, r9, r10, r11, lr}
+    ldr  r4, =STATE
+    ldr  r8, =DMA_BUFFER
+    ldr  r0, [r4, #0x3c]
+    add.w r8, r8, r0, lsl #DMA_HALF_SHIFT
+    ldr.w r11, [r4, #0x40]
+    lsls r7, r11, #2
+    ldrd r0, r1, [r4, #0x14]
+    subs r2, r0, r1
+    it   mi
+    addmi.w r2, r2, #0x9000
+    movs r6, #0
+    cmp.w r2, #0x7000
+    bhi  prep_drop_one
+    cmp.w r2, #0x2000
+    bhs  prep_drift_ok
+    cmp.w r2, #0x1400
+    blo  prep_drift_ok
+    movs r6, #8
+    b    prep_drift_ok
+prep_drop_one:
+    adds r1, #8
+    cmp.w r1, #0x9000
+    it   eq
+    moveq r1, #0
+    subs r2, #8
+prep_drift_ok:
+    subs r3, r7, r6
+    cmp  r2, r3
+    it   hi
+    movhi r2, r3
+    bhs  prep_no_short
+    ldr  r0, =STREAM
+    ldr.w ip, [r0, #DMA_SHORT]
+    add.w ip, ip, #1
+    str.w ip, [r0, #DMA_SHORT]
+    movs r6, #0
+prep_no_short:
+    ldr  r0, =OUTPUT_ENABLE
+    ldrb r0, [r0]
+    cmp  r0, #0
+    beq  prep_muted
+    ldr  r0, =STREAM
+    ldrb r3, [r0, #62]
+    cmp  r3, #0
+    bne  prep_muted
+    ldr  r3, [r0, #64]
+    add.w r5, r3, #(1 << 30)
+    cmp  r5, #0
+    beq  prep_muted
+
+    push {r2, r6, r7}
+    ldr  r9, =RING
+    add.w r9, r9, r1
+    movs r4, #0
+    mov.w r10, #0
+    cmp  r2, #0
+    beq  prep_copy_done
+    rsb.w r7, r1, #0x9000
+    cmp  r7, r2
+    it   hi
+    movhi r7, r2
+    subs r6, r2, r7
+    cmp  r3, #0
+    bne  prep_scale_start
+
+prep_unity_seg:
+    tst  r7, #8
+    beq  prep_u16_chk
+    ldrd r0, r1, [r9], #8
+    strd r0, r1, [r8], #8
+    orr.w r10, r10, r0
+    orr.w r10, r10, r1
+    cbnz r0, pu_z0
+    adds r4, #1
+pu_z0:
+    cbnz r1, pu_z1
+    adds r4, #1
+pu_z1:
+    subs r7, #8
+prep_u16_chk:
+    cbz  r7, prep_unity_next
+prep_u16_loop:
+    ldmia r9!, {r0, r1, r2, r3}
+    stmia r8!, {r0, r1, r2, r3}
+    orr.w r10, r10, r0
+    orr.w r10, r10, r1
+    orr.w r10, r10, r2
+    orr.w r10, r10, r3
+    cbnz r0, pu_z2
+    adds r4, #1
+pu_z2:
+    cbnz r1, pu_z3
+    adds r4, #1
+pu_z3:
+    cbnz r2, pu_z4
+    adds r4, #1
+pu_z4:
+    cbnz r3, pu_z5
+    adds r4, #1
+pu_z5:
+    subs r7, #16
+    bne  prep_u16_loop
+prep_unity_next:
+    cmp  r6, #0
+    beq  prep_copy_done
+    ldr  r9, =RING
+    mov  r7, r6
+    movs r6, #0
+    b    prep_unity_seg
+
+prep_scale_start:
+    lsls r5, r5, #1
+prep_scale_seg:
+    ldrd r0, r1, [r9], #8
+    orr.w r10, r10, r0
+    orr.w r10, r10, r1
+    smull ip, r0, r0, r5
+    adds.w ip, ip, #0x40000000
+    adc  r0, r0, #0
+    lsls.w ip, ip, #1
+    adc.w r0, r0, r0
+    smull ip, r1, r1, r5
+    adds.w ip, ip, #0x40000000
+    adc  r1, r1, #0
+    lsls.w ip, ip, #1
+    adc.w r1, r1, r1
+    strd r0, r1, [r8], #8
+    cbnz r0, ps_z0
+    adds r4, #1
+ps_z0:
+    cbnz r1, ps_z1
+    adds r4, #1
+ps_z1:
+    subs r7, #8
+    bne  prep_scale_seg
+    cbz  r6, prep_copy_done
+    ldr  r9, =RING
+    mov  r7, r6
+    movs r6, #0
+    b    prep_scale_seg
+
+prep_copy_done:
+    pop  {r2, r6, r7}
+    ldr  r0, =RING
+    subs r1, r9, r0
+    cmp.w r1, #0x9000
+    it   eq
+    moveq r1, #0
+    ldr  r5, =STATE
+    str  r1, [r5, #0x18]
+    ldr  r0, [r5, #0x1c]
+    adds r0, r0, r2
+    str  r0, [r5, #0x1c]
+    ldr  r3, =STREAM
+    str.w r10, [r3, #DMA_MASK]
+    ldr  r0, [r5, #0x14]
+    subs r0, r0, r1
+    it   mi
+    addmi.w r0, r0, #0x9000
+    str  r0, [r3, #RING_LEVEL]
+    cbz  r6, prep_check_tail
+    ldrd r0, r1, [r8, #-8]
+    strd r0, r1, [r8], #8
+    cbnz r0, pd_z0
+    adds r4, #1
+pd_z0:
+    cbnz r1, pd_z1
+    adds r4, #1
+pd_z1:
+    adds r2, #8
+prep_check_tail:
+    subs r1, r7, r2
+    beq  prep_publish_silence
+    add.w r4, r4, r1, lsr #2
+    mov  r0, r8
+    bl   __OPT_MEMSET_ZERO__
+prep_publish_silence:
+    str  r4, [r5, #0x34]
+    sub.w r0, r11, r4
+    lsrs r0, r0, #1
+    it   ne
+    movne r0, #1
+    str  r0, [r5, #0x38]
+.if FEATURES
+    ldr  r0, =DMA_BUFFER
+    ldr  r1, [r5, #0x3c]
+    add.w r0, r0, r1, lsl #DMA_HALF_SHIFT
+    mov  r1, r7
+    bl   __UI_VU_SAMPLER__
+.endif
+    pop.w {r4, r5, r6, r7, r8, r9, r10, r11, pc}
+
+prep_muted:
+    adds r1, r1, r2
+    cmp.w r1, #0x9000
+    it   hs
+    subhs.w r1, r1, #0x9000
+    str  r1, [r4, #0x18]
+    ldr  r0, [r4, #0x1c]
+    adds r0, r0, r2
+    str  r0, [r4, #0x1c]
+    ldr  r3, =STREAM
+    movs r0, #0
+    str  r0, [r3, #DMA_MASK]
+    ldr  r2, [r4, #0x14]
+    subs r2, r2, r1
+    it   mi
+    addmi.w r2, r2, #0x9000
+    str  r2, [r3, #RING_LEVEL]
+    str.w r11, [r4, #0x34]
+    str  r0, [r4, #0x38]
+.if FEATURES
+    ldr  r1, =DISPLAY_CACHE
+    str  r0, [r1, #16]
+.endif
+    mov  r0, r8
+    mov  r1, r7
+    bl   __OPT_MEMSET_ZERO__
+    pop.w {r4, r5, r6, r7, r8, r9, r10, r11, pc}
+.else
     push {r4, r5, r6, lr}
     ldr  r4, =STATE
     ldr  r5, =DMA_BUFFER
@@ -1354,6 +1745,7 @@ prepared_block:
     add.w r1, r4, #0x24
     bl   __PCM_VOLUME__
     pop  {r4, r5, r6, pc}
+.endif
 
 prime_dma:
     ldr  r0, =PCM_INFO
@@ -1408,6 +1800,15 @@ dma_complete:
 .endif
 .endif
     push {r4, lr}
+.if FEATURES
+    ldr  r0, =STATE
+    ldr  r1, [r0, #0x3c]
+    eor  r1, r1, #1
+    ldr  r0, =DMA_BUFFER
+    add.w r0, r0, r1, lsl #DMA_HALF_SHIFT
+    mov.w r1, #0x800
+    bl   __UI_VU_SAMPLER__
+.endif
     sub  sp, #8
     b.w  __FN_DMA_COMPLETE_CONT__
 dma_complete_high_rate:
@@ -1463,7 +1864,11 @@ fill_dma:
     rsbs.w r1, r0, #0x800
     beq  block_filled
     add  r0, r5
+.if OPT_AUDIO
+    bl   __OPT_MEMSET_ZERO__
+.else
     bl   __FN_MEMSET_ZERO__
+.endif
 block_filled:
     ldrd r0, r1, [r4, #0x40]
     adds r0, r0, r1
@@ -1479,7 +1884,11 @@ no_ring_data:
 .else
     mov.w r1, #0x1000
 .endif
+.if OPT_AUDIO
+    bl   __OPT_MEMSET_ZERO__
+.else
     bl   __FN_MEMSET_ZERO__
+.endif
     movs r0, #0
     pop  {r4, r5, r6, pc}
 
@@ -1549,6 +1958,7 @@ diag_select:
 diag_report_gate:
     b    diag_report
 
+.if !OPT_AUDIO
 diag_packet:
     ldr  r1, =STREAM
     ldrb r0, [r1, #REQUESTED]
@@ -1582,6 +1992,7 @@ diag_ready:
 .else
     b    diag_report
 .endif
+.endif
 
 diag_clock:
     ldr  r1, =STREAM
@@ -1598,7 +2009,11 @@ diag_dma:
     ldrb r0, [r1, #APPLIED]
     cmp  r0, #0
 .if REVISED
+.if OPT_AUDIO
+    beq  diag_dma_done
+.else
     beq  diag_counter_done
+.endif
 .else
     beq  diag_report
 .endif
@@ -1606,6 +2021,7 @@ diag_dma:
     adds r0, #1
     str  r0, [r1, #DIAG_DMA]
 .if REVISED
+diag_dma_done:
     bx   lr
 .endif
 
@@ -1682,6 +2098,7 @@ out_token_disabled:
     pop  {r1, r2}
     b.w  __FN_USB_OUT_TOKEN_RET__
 
+.if !OPT_AUDIO
 write_ring_words:
     ldrd r0, r1, [r6, #0x14]
     subs r2, r1, r0
@@ -1735,6 +2152,7 @@ ring_full:
     adds r0, #1
     str  r0, [r1, #RX_DROPPED]
     b.w  discard_packet
+.endif
 
 .if STABLE_AUDIO
 // Gently track host-vs-crystal clock drift by +/- 1 stereo frame (8 B) only
@@ -1782,7 +2200,80 @@ read_ring_words:
     mov  r2, r1
     b.w  __FN_READ_RING_FALLBACK__
 read_aligned:
-.if STABLE_AUDIO
+.if OPT_AUDIO
+    push.w {r4, r5, r6, r7, r8, r9, r10, lr}
+    mov  r8, r0
+    ldr  r4, =STATE
+    ldrd r3, r5, [r4, #0x14]
+    subs r3, r3, r5
+    it   mi
+    addmi.w r3, r3, #0x9000
+    cmp  r3, r1
+    it   hi
+    movhi r3, r1
+    ldr  r6, =STREAM
+    bhs  rr_ready
+    ldr  r2, [r6, #DMA_SHORT]
+    adds r2, #1
+    str  r2, [r6, #DMA_SHORT]
+rr_ready:
+    mov  r10, r3
+    movs r7, #0
+    cmp  r3, #0
+    beq  rr_done
+    ldr  r9, =RING
+    add.w r9, r9, r5
+    rsb.w r1, r5, #0x9000
+    cmp  r1, r3
+    it   hi
+    movhi r1, r3
+    subs r6, r3, r1
+rr_seg:
+    tst  r1, #8
+    beq  rr_16_chk
+    ldrd r0, r2, [r9], #8
+    strd r0, r2, [r8], #8
+    orrs r7, r0
+    orrs r7, r2
+    subs r1, #8
+rr_16_chk:
+    cbz  r1, rr_seg_next
+rr_16_loop:
+    ldmia r9!, {r0, r2, r3, ip}
+    stmia r8!, {r0, r2, r3, ip}
+    orrs r7, r0
+    orrs r7, r2
+    orrs r7, r3
+    orr.w r7, r7, ip
+    subs r1, #16
+    bne  rr_16_loop
+rr_seg_next:
+    cbz  r6, rr_calc_pos
+    ldr  r9, =RING
+    mov  r1, r6
+    movs r6, #0
+    b    rr_seg
+rr_calc_pos:
+    ldr  r0, =RING
+    subs r5, r9, r0
+    cmp.w r5, #0x9000
+    it   eq
+    moveq r5, #0
+rr_done:
+    str  r5, [r4, #0x18]
+    ldr  r1, [r4, #0x1c]
+    add.w r1, r1, r10
+    str  r1, [r4, #0x1c]
+    ldr  r6, =STREAM
+    str  r7, [r6, #DMA_MASK]
+    ldr  r1, [r4, #0x14]
+    subs r1, r1, r5
+    it   mi
+    addmi.w r1, r1, #0x9000
+    str  r1, [r6, #RING_LEVEL]
+    mov  r0, r10
+    pop.w {r4, r5, r6, r7, r8, r9, r10, pc}
+.elseif STABLE_AUDIO
     push.w {r4, r5, r6, r7, r8, lr}
     mov  ip, r0
     ldr  r4, =STATE
@@ -1954,6 +2445,16 @@ pool_diag_string:
     .word DIAG_STRING
 pool_detail_string:
     .word DETAIL_STRING
+.if OPT_AUDIO
+pool_output_enable:
+    .word OUTPUT_ENABLE
+.endif
+.if FEATURES
+pool_display_cache:
+    .word DISPLAY_CACHE
+pool_sys_tick:
+    .word SYS_TICK
+.endif
 .endif
 .endif
 

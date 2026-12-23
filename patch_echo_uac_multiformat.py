@@ -7,7 +7,7 @@ from struct import pack, pack_into, unpack_from
 import sys
 
 from extract_echo import rockchip_crc32
-from patch_echo_uac24 import STOCK_SHA256, STOCK_SHA256_V300, build_image
+from patch_echo_uac24 import STOCK_SHA256, STOCK_SHA256_V300, STOCK_SHA256_V310, build_image
 
 
 MODULE_RECORD = 0x208 + 11 * 32
@@ -39,6 +39,13 @@ FORMATS_32 = FORMATS_192 + tuple((32, rate) for rate in (48_000, 96_000, 192_000
 DMA_BUFFER_192 = 0x03030000
 PACKED_192_WRITER = 0x0307F95C
 PACKED_192_WRITER_END = 0x0307F9A8
+OPT_RX32 = 0x0307F95C
+OPT_RX32_END = 0x0307F9A8
+OPT_RX16 = 0x0307FC40
+OPT_RX16_END = 0x0307FC78
+OPT_RX24 = 0x0308035C
+OPT_MEMSET_ZERO = 0x030803C8
+OPT_SLOT3_END = 0x030803F0
 PCM_VOLUME = 0x0307FD7C
 PCM_VOLUME_END = 0x0307FDFA
 HOST_VOLUME_SET = 0x0307F9A8
@@ -51,6 +58,51 @@ STOCK_FS_AUDIO_ENDPOINT = 0x5E
 
 
 @dataclass(frozen=True)
+class V3PatchMap:
+    data0_off: int
+    lcd_vtable: int
+    freq_table: int
+    fn_setsysfreq: int
+    boost_slot: int
+    boost_slot_end: int
+    setsysfreq_guard_va: int
+    fn_freq_enter: int
+    fn_freq_exit: int
+    fn_send_msg: int
+    fn_clear_msg: int
+    fn_mod40_read: int
+    fn_mod_load: int
+    fatfs_mode: int
+    fatfs_cluster_base: int
+    mod18_freq_enter: tuple
+    mod18_freq_exit: tuple
+    audiodecode_cue_stop: tuple
+    fn_audio_start: int
+    fn_audio_stop: int
+    mod33_start_hook: tuple
+    mod33_cue_seek: tuple
+    mod33_eof_hook: tuple
+    mod40_helper_va: int
+    mod40_helper_limit: int
+    mod40_sort_bl: tuple
+    menu_base: int
+    mod32_init_va: int
+    mod32_act_va: int
+    mod32_dead_limit: int
+    mod32_init_hook: int
+    mod32_init_cont: int
+    mod32_init_done: int
+    mod32_jt_base: int
+    mod32_act_ret: int
+    mod27_cover_hook: tuple
+    mod27_lrc_hooks: tuple
+    about_ver_offsets: tuple
+    about_old_ver: str
+    about_new_ver: str
+    gapless_revision: int
+
+
+@dataclass(frozen=True)
 class FirmwareProfile:
     name: str
     stock_sha256: str
@@ -60,18 +112,26 @@ class FirmwareProfile:
     dma_ram_delta: int
     file_delta: int
     relocated_offset: int
+    relocated_offset_ext: int
     padding_end: int
     ui_code_offset: int
     ui_code_base: int
     ui_code_size: int
     ui_code_limit: int
     ui_hooks: tuple
+    ui_key_hook: tuple
+    is_v300: bool
     fn_memset_zero: int
     fn_dma_is_busy: int
     fn_i2s_set_rate: int
     fn_dma_rearm: int
+    fn_dac_i2c_write: int
+    fn_dac_i2c_read: int
     fn_dac_set_rate: int
+    fn_dac_set_filter: int
+    fn_dac_set_gain: int
     fn_dac_set_volume: int
+    fn_get_key: int
     fn_ui_draw_utf16_text: int
     fn_ui_draw_loc_text: int
     fn_ui_fill_rect: int
@@ -79,6 +139,7 @@ class FirmwareProfile:
     fn_pcm_expand_lj: int
     fn_audio_stop_helper: int
     fn_ui_check_flag: int
+    v3: V3PatchMap = None
 
     def m10(self, v2_addr):
         return v2_addr + self.code_delta
@@ -187,6 +248,7 @@ class FirmwareProfile:
             "__DMA_CH_CFG__": self.ram(0x03024C54),
             "__STOCK_VOL_DATA__": self.ram(0x03024B60),
             "__OUTPUT_ENABLE__": 0x0302235E,
+            "__SYS_CFG__": 0x0302234C,
             "__SYS_TICK__": 0x03022330,
             "__LCD_CTX__": 0x030228D4,
             "__HDR_FG_PTR__": 0x030222E8,
@@ -199,6 +261,13 @@ class FirmwareProfile:
             "__HOST_VOLUME_SETUP_END__": self.host_volume_setup_end,
             "__PCM_VOLUME__": self.pcm_volume,
             "__PCM_VOLUME_END__": self.pcm_volume_end,
+            "__OPT_RX32__": self.m11(OPT_RX32),
+            "__OPT_RX32_END__": self.m11(OPT_RX32_END),
+            "__OPT_RX16__": self.m11(OPT_RX16),
+            "__OPT_RX16_END__": self.m11(OPT_RX16_END),
+            "__OPT_RX24__": self.m11(OPT_RX24),
+            "__OPT_MEMSET_ZERO__": self.m11(OPT_MEMSET_ZERO),
+            "__OPT_SLOT3_END__": self.m11(OPT_SLOT3_END),
             "__RECOVERY_FIRST_END__": self.m11(0x0307FC78),
             "__RECOVERY_SECOND_START__": self.m11(0x0307FE72),
             "__FN_ARM_CURRENT_EP__": self.extension_base + 56,
@@ -221,6 +290,11 @@ class FirmwareProfile:
             "__FN_FILL_DMA_ENTRY__": self.m11(0x0307FE6E),
             "__FN_DMA_COMPLETE_CONT__": self.m11(0x0307FEE2),
             "__FN_IS_PLAYING__": self.m11(0x030802B8),
+            "__FN_HID_SEND__": self.m11(0x0307FCB4),
+            "__FN_KEY_RET__": self.m11(0x03080348),
+            "__UI_SYNC_WBF__": self.ui_extension_base + 16,
+            "__UI_VU_SAMPLER__": self.ui_extension_base + 20,
+            "__UI_HID_PRESS__": self.ui_extension_base + 24,
             "__FN_USB_EP_ENABLE__": self.m10(0x0307EB00),
             "__FN_USB_EP0_SEND__": self.m10(0x0307EB72),
             "__FN_USB_EP0_XFER__": self.m10(0x0307EE00),
@@ -232,8 +306,13 @@ class FirmwareProfile:
             "__FN_DMA_IS_BUSY__": self.fn_dma_is_busy,
             "__FN_I2S_SET_RATE__": self.fn_i2s_set_rate,
             "__FN_DMA_REARM__": self.fn_dma_rearm,
+            "__FN_DAC_I2C_WRITE__": self.fn_dac_i2c_write,
+            "__FN_DAC_I2C_READ__": self.fn_dac_i2c_read,
             "__FN_DAC_SET_RATE__": self.fn_dac_set_rate,
+            "__FN_DAC_SET_FILTER__": self.fn_dac_set_filter,
+            "__FN_DAC_SET_GAIN__": self.fn_dac_set_gain,
             "__FN_DAC_SET_VOLUME__": self.fn_dac_set_volume,
+            "__FN_GET_KEY__": self.fn_get_key,
             "__FN_UI_DRAW_UTF16_TEXT__": self.fn_ui_draw_utf16_text,
             "__FN_UI_DRAW_LOC_TEXT__": self.fn_ui_draw_loc_text,
             "__FN_UI_FILL_RECT__": self.fn_ui_fill_rect,
@@ -253,6 +332,7 @@ PROFILE_V200 = FirmwareProfile(
     dma_ram_delta=0,
     file_delta=0,
     relocated_offset=RELOCATED_OFFSET,
+    relocated_offset_ext=0x550BC,
     padding_end=PADDING_END,
     ui_code_offset=UI_CODE_OFFSET,
     ui_code_base=UI_CODE_BASE,
@@ -263,12 +343,19 @@ PROFILE_V200 = FirmwareProfile(
         (0x03081F3A, "e1f747ff", 4),
         (0x03081FB6, "fef77ff9", 8),
     ),
+    ui_key_hook=(0x03081918, "e0f772fa", 12),
+    is_v300=False,
     fn_memset_zero=0x0305531C,
     fn_dma_is_busy=0x03055EBC,
     fn_i2s_set_rate=0x030560A8,
     fn_dma_rearm=0x030602F6,
+    fn_dac_i2c_write=0x03060F00,
+    fn_dac_i2c_read=0x0306101C,
     fn_dac_set_rate=0x030610D2,
+    fn_dac_set_filter=0x030611C8,
+    fn_dac_set_gain=0x03061206,
     fn_dac_set_volume=0x0306138A,
+    fn_get_key=0x03061E00,
     fn_ui_draw_utf16_text=0x03063152,
     fn_ui_draw_loc_text=0x03063DCC,
     fn_ui_fill_rect=0x03064238,
@@ -276,6 +363,102 @@ PROFILE_V200 = FirmwareProfile(
     fn_pcm_expand_lj=0x0306613C,
     fn_audio_stop_helper=0x0306656E,
     fn_ui_check_flag=0x0306897C,
+)
+
+V300_PATCH_MAP = V3PatchMap(
+    data0_off=0x5938C,
+    lcd_vtable=0x03070E54,
+    freq_table=0x0307B7D0,
+    fn_setsysfreq=0x030688D8,
+    boost_slot=0x03068A40,
+    boost_slot_end=0x03068ABC,
+    setsysfreq_guard_va=0x03068A9A,
+    fn_freq_enter=0x03068ABC,
+    fn_freq_exit=0x03068B08,
+    fn_send_msg=0x03068C18,
+    fn_clear_msg=0x03068C5A,
+    fn_mod40_read=0x03068F04,
+    fn_mod_load=0x03069264,
+    fatfs_mode=0x0307BFD0,
+    fatfs_cluster_base=0x0307BFDC,
+    mod18_freq_enter=(0x030848E6, "e4f7e9f8"),
+    mod18_freq_exit=(0x03084976, "e4f7c7f8"),
+    audiodecode_cue_stop=(
+        0x03066686,
+        0x030666A2,
+        "a7f80a90386a81003869eef72cfef62002f0bffa7d6141b0bde8f083",
+    ),
+    fn_audio_start=0x0308DAE8,
+    fn_audio_stop=0x0308E9FE,
+    mod33_start_hook=(0x0308DAFE, "fca0e1f712fa0420daf7d9ff07212220dbf7a9fb"),
+    mod33_cue_seek=(0x0308D428, 0x0308D44C),
+    mod33_eof_hook=(0x0308F8C4, "0020fff79af8"),
+    mod40_helper_va=0x0307F14A,
+    mod40_helper_limit=0x0307F1E6,
+    mod40_sort_bl=(0x0307F2D2, "e9f717fe"),
+    menu_base=0x75A824,
+    mod32_init_va=0x030838F4,
+    mod32_act_va=0x03083918,
+    mod32_dead_limit=0x0308393A,
+    mod32_init_hook=0x03080D48,
+    mod32_init_cont=0x03080D4C,
+    mod32_init_done=0x03080E70,
+    mod32_jt_base=0x03082CE4,
+    mod32_act_ret=0x030833B2,
+    mod27_cover_hook=(0x03082366, 0x0308277C),
+    mod27_lrc_hooks=((0x03081704, "08d0"), (0x03081FD4, "10d0"), (0x03082E2C, "08d0")),
+    about_ver_offsets=(0x9D0AE, 0x9D0C6),
+    about_old_ver="3.0.0\x00\x00",
+    about_new_ver="3.0.29\x00",
+    gapless_revision=0x0329,
+)
+
+V310_PATCH_MAP = V3PatchMap(
+    data0_off=0x593B8,
+    lcd_vtable=0x03070E80,
+    freq_table=0x0307B7FC,
+    fn_setsysfreq=0x03068904,
+    boost_slot=0x03068A6C,
+    boost_slot_end=0x03068AE8,
+    setsysfreq_guard_va=0x03068AC6,
+    fn_freq_enter=0x03068AE8,
+    fn_freq_exit=0x03068B34,
+    fn_send_msg=0x03068C44,
+    fn_clear_msg=0x03068C86,
+    fn_mod40_read=0x03068F30,
+    fn_mod_load=0x03069290,
+    fatfs_mode=0x0307BFFC,
+    fatfs_cluster_base=0x0307C008,
+    mod18_freq_enter=(0x0308486A, "e4f73df9"),
+    mod18_freq_exit=(0x030848FA, "e4f71bf9"),
+    audiodecode_cue_stop=(
+        0x0306668A,
+        0x030666A6,
+        "a7f80a90386a81003869eef72afef62002f0d3fa7d6141b0bde8f083",
+    ),
+    fn_audio_start=0x0308D9B8,
+    fn_audio_stop=0x0308E908,
+    mod33_start_hook=(0x0308D9CE, "22a0e1f7c0fa0420dbf787f807212220dbf757fc"),
+    mod33_cue_seek=(0x0308D3AC, 0x0308D3D0),
+    mod33_eof_hook=(0x0308F7B4, "0020fff7a7f8"),
+    mod40_helper_va=0x0307F2E4,
+    mod40_helper_limit=0x0307F380,
+    mod40_sort_bl=(0x0307F46C, "e9f760fd"),
+    menu_base=0x75A868,
+    mod32_init_va=0x03083920,
+    mod32_act_va=0x03083944,
+    mod32_dead_limit=0x03083966,
+    mod32_init_hook=0x03080D74,
+    mod32_init_cont=0x03080D78,
+    mod32_init_done=0x03080E9C,
+    mod32_jt_base=0x03082D10,
+    mod32_act_ret=0x030833DE,
+    mod27_cover_hook=(0x030822EE, 0x03082704),
+    mod27_lrc_hooks=((0x0308168C, "08d0"), (0x03081F5C, "10d0"), (0x03082DB4, "08d0")),
+    about_ver_offsets=(0x9D186, 0x9D19E),
+    about_old_ver="3.1.0\x00\x00",
+    about_new_ver="3.1.30\x00",
+    gapless_revision=0x0330,
 )
 
 PROFILE_V300 = FirmwareProfile(
@@ -287,6 +470,7 @@ PROFILE_V300 = FirmwareProfile(
     dma_ram_delta=8,
     file_delta=0x814B8 - 0x7FBA0,
     relocated_offset=0x5638C,
+    relocated_offset_ext=0x5538C,
     padding_end=0x5938C,
     ui_code_offset=0x830EC,
     ui_code_base=0x03081610,
@@ -300,12 +484,19 @@ PROFILE_V300 = FirmwareProfile(
         (0x030826A2, "e1f7ebfc", 4),
         (0x0308276E, "fdf70bff", 8),
     ),
+    ui_key_hook=(0x03081C64, "e0f702fa", 12),
+    is_v300=True,
     fn_memset_zero=0x030552EC,
     fn_dma_is_busy=0x03055E98,
     fn_i2s_set_rate=0x03056084,
     fn_dma_rearm=0x03060562,
+    fn_dac_i2c_write=0x0306116C,
+    fn_dac_i2c_read=0x03061288,
     fn_dac_set_rate=0x0306133E,
+    fn_dac_set_filter=0x03061434,
+    fn_dac_set_gain=0x03061472,
     fn_dac_set_volume=0x030615F6,
+    fn_get_key=0x0306206C,
     fn_ui_draw_utf16_text=0x03063402,
     fn_ui_draw_loc_text=0x0306407C,
     fn_ui_fill_rect=0x030644E8,
@@ -313,11 +504,57 @@ PROFILE_V300 = FirmwareProfile(
     fn_pcm_expand_lj=0x0306642A,
     fn_audio_stop_helper=0x03066866,
     fn_ui_check_flag=0x03068C78,
+    v3=V300_PATCH_MAP,
+)
+
+PROFILE_V310 = FirmwareProfile(
+    name="V3.1.0",
+    stock_sha256=STOCK_SHA256_V310,
+    revision_major=0x0300,
+    code_delta=0x2FC,
+    ram_delta=4,
+    dma_ram_delta=8,
+    file_delta=0x81638 - 0x7FBA0,
+    relocated_offset=0x563B8,
+    relocated_offset_ext=0x553B8,
+    padding_end=0x593B8,
+    ui_code_offset=0x8326C,
+    ui_code_base=0x0308163C,
+    ui_code_size=4604,
+    ui_code_limit=0x030845EC,
+    ui_hooks=(
+        (0x03082112, "e6f7c7fd", 0),
+        (0x030822FC, "e6f7d2fc", 0),
+        (0x030826CE, "e1f7d5fc", 4),
+        (0x0308279A, "fdf70bff", 8),
+    ),
+    ui_key_hook=(0x03081C90, "e0f7ecf9", 12),
+    is_v300=True,
+    fn_memset_zero=0x030552EC,
+    fn_dma_is_busy=0x03055E98,
+    fn_i2s_set_rate=0x03056084,
+    fn_dma_rearm=0x03060562,
+    fn_dac_i2c_write=0x0306116C,
+    fn_dac_i2c_read=0x03061288,
+    fn_dac_set_rate=0x0306133E,
+    fn_dac_set_filter=0x03061434,
+    fn_dac_set_gain=0x03061472,
+    fn_dac_set_volume=0x030615F6,
+    fn_get_key=0x0306206C,
+    fn_ui_draw_utf16_text=0x03063402,
+    fn_ui_draw_loc_text=0x0306407C,
+    fn_ui_fill_rect=0x030644E8,
+    fn_delay_10ms=0x03065D48,
+    fn_pcm_expand_lj=0x0306642E,
+    fn_audio_stop_helper=0x0306686A,
+    fn_ui_check_flag=0x03068CA4,
+    v3=V310_PATCH_MAP,
 )
 
 PROFILES = {
     PROFILE_V200.stock_sha256: PROFILE_V200,
     PROFILE_V300.stock_sha256: PROFILE_V300,
+    PROFILE_V310.stock_sha256: PROFILE_V310,
 }
 
 
@@ -412,7 +649,8 @@ def make_descriptors(previous, formats=FORMATS, record_size=32,
 
 def make_high_speed_descriptors(previous, revised=False, rate_192=False, pcm_32=False,
                                 host_volume=False,
-                                stock_fs_config_offset=STOCK_FS_CONFIG_OFFSET):
+                                stock_fs_config_offset=STOCK_FS_CONFIG_OFFSET,
+                                alt_24in32=False):
     config = bytearray(previous[stock_fs_config_offset:stock_fs_config_offset + 9])
     # IAD and AudioControl interface. The clock, USB input terminal and
     # headphone output terminal share entity IDs 4, 1 and 2 respectively.
@@ -433,18 +671,30 @@ def make_high_speed_descriptors(previous, revised=False, rate_192=False, pcm_32=
 
     endpoints = {}
     packet_limits = [0]
-    interval = 3 if revised else 1
-    alternates = [(16, 96_000, interval, 1), (24, 96_000, interval, 1)]
-    if rate_192:
-        # Keep the existing alternates for the lower rates. Packed 24-bit
-        # needs a shorter interval at 192 kHz to fit the fixed RX FIFO.
-        # One extra frame above the old 294-byte limit gives the host an
-        # unambiguous smaller alternate to select for 48 and 96 kHz.
-        alternates.extend(((16, 192_000, 3, 1), (24, 192_000, 2, 2)))
-    if pcm_32:
-        alternates.append((32, 192_000, 2, 1))
-    for alternate, (bits, ceiling, interval, padding_frames) in enumerate(alternates, start=1):
-        subslot_size = bits // 8
+    if alt_24in32:
+        # Four clean, zero-duplicate, full-rate alternates (up to 192 kHz):
+        # 1: 16-bit, 2: 24-bit packed, 3: 24-in-32, 4: 32-bit.
+        alternates = [
+            (2, 16, 192_000, 3, 1),
+            (3, 24, 192_000, 2, 2),
+            (4, 24, 192_000, 2, 1),
+            (4, 32, 192_000, 2, 1),
+        ]
+    else:
+        interval = 3 if revised else 1
+        alternates = [
+            (2, 16, 96_000, interval, 1),
+            (3, 24, 96_000, interval, 1),
+        ]
+        if rate_192:
+            # Keep the existing alternates for the lower rates. Packed 24-bit
+            # needs a shorter interval at 192 kHz to fit the fixed RX FIFO.
+            # One extra frame above the old 294-byte limit gives the host an
+            # unambiguous smaller alternate to select for 48 and 96 kHz.
+            alternates.extend(((2, 16, 192_000, 3, 1), (3, 24, 192_000, 2, 2)))
+        if pcm_32:
+            alternates.append((4, 32, 192_000, 2, 1))
+    for alternate, (subslot_size, bits, ceiling, interval, padding_frames) in enumerate(alternates, start=1):
         transfers_per_second = 8_000 >> (interval - 1)
         packet_size = (ceiling // transfers_per_second + padding_frames) * 2 * subslot_size
         endpoint = pack("<BBBBHB", 7, 5, 2, 0x09, packet_size, interval)
@@ -482,9 +732,10 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
                       dma_test=False, high_speed=False, revised=False, recovery=False,
                       rate_192=False, packed_192=False, pcm_32=False, volume_keys=False,
                       host_volume=False, rate_441=False, stable=False, five_rates=False,
-                      format_display=False):
+                      format_display=False, opt=False, features=False, smooth=False,
+                      gapless=False):
     profile = detect_profile(source)
-    image, _ = build_image(source, packed_usb=True)
+    image, _ = build_image(source, packed_usb=True, compute_crc=False)
     image_base, module_count = unpack_from("<II", image, 0x200)
     load_address, run_address, length = unpack_from("<III", image, MODULE_RECORD)
     if (
@@ -495,6 +746,13 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
     ):
         raise ValueError("Unexpected module 11 layout")
 
+    if (smooth or gapless) and not profile.is_v300:
+        raise ValueError("--high-speed-smooth / --high-speed-gapless target official V3.0.0 / V3.1.0 firmware only")
+    smooth = smooth or gapless
+    alt_24in32 = smooth
+    features = features or smooth
+    opt = opt or features
+    format_display = format_display or opt
     five_rates = five_rates or format_display
     stable = stable or five_rates
     rate_441 = rate_441 or stable
@@ -520,7 +778,9 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
     )
     extension_base = profile.extension_base
     config_base = profile.config_base
-    if rate_441:
+    if opt:
+        config_base = profile.usb_storage_code_end
+    elif rate_441:
         config_base = extension_base + 0xBA0
     elif recovery:
         config_base = extension_base + 0xBE0
@@ -535,7 +795,8 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
     hs_packet_limits = []
     if high_speed:
         config_hs, table_hs, hs_packet_limits = make_high_speed_descriptors(
-            image, revised, rate_192, pcm_32, host_volume, profile.stock_fs_config_offset
+            image, revised, rate_192, pcm_32, host_volume, profile.stock_fs_config_offset,
+            alt_24in32=alt_24in32,
         )
         config_hs_base = format_table if rate_441 else format_table + len(table)
         hs_alignment = 4 if recovery else 32
@@ -582,6 +843,9 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
         .replace("__HOST_VOLUME__", str(int(host_volume)))
         .replace("__RATE_441__", str(int(rate_441)))
         .replace("__STABLE_AUDIO__", str(int(stable)))
+        .replace("__OPT_AUDIO__", str(int(opt)))
+        .replace("__FEATURES__", str(int(features)))
+        .replace("__ALT_24IN32__", str(int(alt_24in32)))
         .replace("__CLOCK_RATES__", f"0x{clock_rates_address:08x}")
         .replace("__HS_PACKET_LIMITS_ADDR__", f"0x{hs_packet_limits_address:08x}")
         .replace("__CLOCK_RATE_COUNT__", str(len(clock_rates)))
@@ -595,6 +859,10 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
         pool_names = "STREAM|STATE|USB_CLASS|USB|PCM_INFO|CLOCK_RATES"
         if stable:
             pool_names += "|DMA_BUFFER|RING|STAGING|FIFO2|MODES|PACKET_SIZE|DIAG_STRING|DETAIL_STRING"
+        if opt:
+            pool_names += "|OUTPUT_ENABLE"
+        if features:
+            pool_names += "|DISPLAY_CACHE|SYS_TICK"
         assembly = re.sub(
             rf"\b(ldr(?:eq|ne|hs|lo)?)\s+(r\d+|ip),\s*=({pool_names})\b",
             lambda m: f"{m.group(1)} {m.group(2)}, pool_{m.group(3).lower()}"
@@ -640,7 +908,7 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
         widen_dma_buffers(overlay, profile)
     if volume_keys:
         enable_high_speed_buttons(overlay, profile)
-    if packed_192:
+    if packed_192 and not opt:
         writer_source = Path(__file__).with_name("uac_packed192.S").read_text(encoding="utf-8")
         writer = assemble(writer_source, profile.packed_192_writer)
         if len(writer) > profile.packed_192_writer_end - profile.packed_192_writer:
@@ -650,7 +918,7 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
         start = profile.packed_192_writer - profile.code_base
         overlay[start:start + len(writer)] = writer
     if host_volume:
-        install_host_volume(overlay, profile, stable=stable)
+        install_host_volume(overlay, profile, stable=stable, opt=opt)
     elif pcm_32:
         volume_source = Path(__file__).with_name("uac_volume32.S").read_text(encoding="utf-8")
         volume_source = apply_profile_symbols(volume_source, profile)
@@ -660,7 +928,17 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
         start = profile.pcm_volume - profile.code_base
         overlay[start:start + len(volume)] = volume
     if stable:
-        install_stable_audio(overlay, hook, profile)
+        install_stable_audio(overlay, hook, profile, features=features)
+    if features:
+        # Replace stock back-to-back HID press+release (which stomped EP3 IN
+        # FIFO before host poll) with non-blocking timed press + 30 ms release.
+        for v2_addr in (0x03080304, 0x03080312, 0x03080320):
+            address = profile.m11(v2_addr)
+            expected = assemble(f"bl 0x{profile.m11(0x0307FCB4):08x}", address)
+            offset = address - profile.code_base
+            if overlay[offset:offset + 4] != expected:
+                raise ValueError(f"Unexpected HID send call at 0x{address:08X}")
+            hook(address, 12, profile.ui_extension_base + 24)
     if recovery:
         recovery_source = Path(__file__).with_name("uac_recovery.S").read_text(encoding="utf-8")
         recovery_source = apply_profile_symbols(recovery_source, profile)
@@ -676,40 +954,60 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
         second_body = recovery_code[second_offset:]
         overlay[first_start:first_start + 0xA4] = recovery_code[:0xA4]
         overlay[second_start:second_start + len(second_body)] = second_body
+    if opt:
+        install_opt_helpers(overlay, profile)
 
     overlay.extend(extension)
-    overlay.extend(bytes(config_base - profile.code_base - len(overlay)))
-    overlay.extend(config)
-    if rate_441:
-        overlay.extend(bytes(config_hs_base - profile.code_base - len(overlay)))
-        overlay.extend(config_hs)
-    else:
-        overlay.extend(bytes(format_table - profile.code_base - len(overlay)))
-        overlay.extend(table)
-        if high_speed:
-            overlay.extend(config_hs)
-        if high_speed and not pcm_32:
-            overlay.extend(bytes(format_hs_table - profile.code_base - len(overlay)))
-            overlay.extend(table_hs)
-    if host_volume:
-        # Keep the load size word-aligned after adding the 18-byte descriptor.
+    if opt:
         overlay.extend(bytes(-len(overlay) % 4))
+    else:
+        overlay.extend(bytes(config_base - profile.code_base - len(overlay)))
+        overlay.extend(config)
+        if rate_441:
+            overlay.extend(bytes(config_hs_base - profile.code_base - len(overlay)))
+            overlay.extend(config_hs)
+        else:
+            overlay.extend(bytes(format_table - profile.code_base - len(overlay)))
+            overlay.extend(table)
+            if high_speed:
+                overlay.extend(config_hs)
+            if high_speed and not pcm_32:
+                overlay.extend(bytes(format_hs_table - profile.code_base - len(overlay)))
+                overlay.extend(table_hs)
+        if host_volume:
+            # Keep the load size word-aligned after adding the 18-byte descriptor.
+            overlay.extend(bytes(-len(overlay) % 4))
 
     # The firmware's two USB modes load module 11 or 12 in isolation.
     # Keep all original entry addresses and bound the extended UAC code
     # to the end of the USB storage overlay. The storage record is unchanged.
     if profile.code_base + len(overlay) > profile.usb_storage_code_end:
         raise ValueError("UAC extension exceeds the USB overlay range")
-    end = profile.relocated_offset + len(overlay)
-    if end > profile.padding_end or any(image[profile.relocated_offset:end]):
+    reloc_offset = profile.relocated_offset_ext if features else profile.relocated_offset
+    end = reloc_offset + len(overlay)
+    if end > profile.padding_end or any(image[reloc_offset:end]):
         raise ValueError("Module 11 relocation requires zero padding")
 
-    image[profile.relocated_offset:end] = overlay
+    image[reloc_offset:end] = overlay
     pack_into("<III", image, MODULE_RECORD,
-              image_base + profile.relocated_offset - 0x200, profile.code_base, len(overlay))
+              image_base + reloc_offset - 0x200, profile.code_base, len(overlay))
 
+    if smooth:
+        install_v3_smooth(image, profile, gapless=gapless)
     if format_display:
-        install_format_display(image, image_base, end, profile)
+        if opt:
+            fs_aligned = bytes(config) + bytes(-len(config) % 4)
+            hs_aligned = bytes(config_hs) + bytes(-len(config_hs) % 4)
+            extra_base = install_format_display(
+                image, image_base, end, profile,
+                extra_data=fs_aligned + hs_aligned, features=features,
+            )
+            config_base = extra_base
+            config_hs_base = extra_base + len(fs_aligned)
+        else:
+            install_format_display(image, image_base, end, profile)
+    if gapless:
+        install_v3_gapless(image, image_base, profile)
 
     # Module 11 USB context: configuration length and FS/HS pointers.
     pack_into("<III", image, profile.foff(0x80804), len(config), config_hs_base, config_base)
@@ -745,6 +1043,14 @@ def build_multiformat(source, assembly, *, diagnostics=False, clock_test=False,
             revision = rev_base + 0x15
         if format_display:
             revision = rev_base + 0x16
+        if opt:
+            revision = rev_base + 0x17
+        if features:
+            revision = rev_base + 0x18
+        if smooth:
+            revision = rev_base + 0x20
+        if gapless:
+            revision = profile.v3.gapless_revision
     elif dma_test:
         revision = rev_base + 0x04
     elif clock_test:
@@ -785,7 +1091,7 @@ def enable_high_speed_buttons(overlay, profile=PROFILE_V200):
     overlay[start:end] = updated
 
 
-def install_host_volume(overlay, profile=PROFILE_V200, *, stable=False):
+def install_host_volume(overlay, profile=PROFILE_V200, *, stable=False, opt=False):
     # The stock callbacks at these entries implement UAC1 class requests,
     # receive their SET payload, and scale the outgoing PCM respectively.
     # Keep their callers and dispatch addresses while replacing the bodies.
@@ -799,6 +1105,7 @@ def install_host_volume(overlay, profile=PROFILE_V200, *, stable=False):
     assembly = (
         assembly.replace("__SET_COMPLETE__", hex(profile.host_volume_set))
         .replace("__STABLE_AUDIO__", str(int(stable)))
+        .replace("__OPT_AUDIO__", str(int(opt)))
     )
     start = sections[0][0]
     code = assemble_diagnostics(assembly, start)
@@ -814,7 +1121,47 @@ def install_host_volume(overlay, profile=PROFILE_V200, *, stable=False):
         overlay[address - profile.code_base:end - profile.code_base] = code[first:last]
 
 
-def install_stable_audio(overlay, hook, profile=PROFILE_V200):
+def install_opt_helpers(overlay, profile=PROFILE_V200):
+    # Place direct FIFO2->RING writers and word-aligned fast_memset_zero in
+    # verified dead stock module 11 slots, and redirect stock memset calls.
+    sections = (
+        (profile.m11(OPT_RX32), profile.m11(OPT_RX32_END), "rx_direct_32"),
+        (profile.m11(OPT_RX16), profile.m11(OPT_RX16_END), "rx_direct_16"),
+        (profile.m11(OPT_RX24), profile.m11(OPT_SLOT3_END), "rx_direct_24+memset0"),
+    )
+    # Confirm watch_usb left the trailing 56 bytes of recovery_1 zeroed.
+    rx16_start = profile.m11(OPT_RX16) - profile.code_base
+    rx16_end = profile.m11(OPT_RX16_END) - profile.code_base
+    if any(overlay[rx16_start:rx16_end]):
+        raise ValueError("watch_usb overlaps rx_direct_16 slot")
+
+    source = Path(__file__).with_name("uac_opt_helpers.S").read_text(encoding="utf-8")
+    assembly = apply_profile_symbols(source, profile)
+    start = sections[0][0]
+    code = assemble_diagnostics(assembly, start)
+    if len(code) != profile.m11(OPT_SLOT3_END) - start:
+        raise ValueError("Unexpected opt helpers section layout")
+    for index, (address, end, label) in enumerate(sections):
+        first = address - start
+        last = end - start
+        following = sections[index + 1][0] - start if index + 1 < len(sections) else len(code)
+        if any(code[last:following]):
+            raise ValueError(f"Opt helper {label} overlaps live module 11 code")
+        overlay[address - profile.code_base:end - profile.code_base] = code[first:last]
+
+    # Redirect stock module 11 zero-clears (all 8-byte aligned multiples of 0x800).
+    fast_zero = profile.m11(OPT_MEMSET_ZERO)
+    for v2_addr in (0x0307FF72, 0x030800F0, 0x03080424):
+        address = profile.m11(v2_addr)
+        old = assemble(f"bl 0x{profile.fn_memset_zero:08x}", address)
+        new = assemble(f"bl 0x{fast_zero:08x}", address)
+        offset = address - profile.code_base
+        if len(old) != 4 or len(new) != 4 or overlay[offset:offset + 4] != old:
+            raise ValueError(f"Unexpected stock memset call at 0x{address:08X}")
+        overlay[offset:offset + 4] = new
+
+
+def install_stable_audio(overlay, hook, profile=PROFILE_V200, *, features=False):
     # 1. Verify build_image already widened the DMA silence clear shift to
     #    4 bytes/word on both initial startup and underrun resume.
     for v2_addr in (0x030800EE, 0x03080422):
@@ -830,8 +1177,9 @@ def install_stable_audio(overlay, hook, profile=PROFILE_V200):
     #    This body occupies the unreachable stock monitor_audio function.
     clock_slot = profile.m11(0x03080464)
     clock_slot_end = profile.m11(0x030804A4)
+    settle = "bl   __UI_SYNC_WBF__" if features else "movs r0, #1\n        bl   __FN_DELAY_10MS__"
     clock_asm = apply_profile_symbols(
-        """
+        f"""
         .syntax unified
         .cpu cortex-m3
         .thumb
@@ -851,8 +1199,7 @@ def install_stable_audio(overlay, hook, profile=PROFILE_V200):
         strb r6, [r0, #2]
         ldr  r0, [r5, #8]
         bl   __FN_DAC_SET_RATE__
-        movs r0, #1
-        bl   __FN_DELAY_10MS__
+        {settle}
         b.w  __FN_CLOCK_SWITCH_RET__
         .ltorg
         """,
@@ -888,7 +1235,8 @@ def widen_dma_buffers(overlay, profile=PROFILE_V200):
                 assemble("mov.w r1, #0x2000", address))
 
 
-def install_format_display(image, image_base, mod11_end_offset, profile=PROFILE_V200):
+def install_format_display(image, image_base, mod11_end_offset, profile=PROFILE_V200,
+                           extra_data=b"", features=False):
     load_address, run_address, length = unpack_from("<III", image, MODULE9_RECORD)
     if (
         load_address != image_base + profile.ui_code_offset - 0x200
@@ -900,10 +1248,15 @@ def install_format_display(image, image_base, mod11_end_offset, profile=PROFILE_
     ui_overlay = bytearray(image[profile.ui_code_offset:profile.ui_code_offset + profile.ui_code_size])
     ui_source = Path(__file__).with_name("uac_format_display.S").read_text(encoding="utf-8")
     ui_source = apply_profile_symbols(ui_source, profile)
+    ui_source = (
+        ui_source.replace("__FEATURES__", str(int(features)))
+        .replace("__IS_V300__", str(int(profile.is_v300)))
+    )
     ui_extension_base = profile.ui_extension_base
     ui_extension = assemble_diagnostics(ui_source, ui_extension_base)
 
-    for address, expected_hex, slot_offset in profile.ui_hooks:
+    hooks = profile.ui_hooks + ((profile.ui_key_hook,) if features else ())
+    for address, expected_hex, slot_offset in hooks:
         offset = address - profile.ui_code_base
         expected = bytes.fromhex(expected_hex)
         if ui_overlay[offset:offset + 4] != expected:
@@ -915,6 +1268,10 @@ def install_format_display(image, image_base, mod11_end_offset, profile=PROFILE_
 
     ui_overlay.extend(ui_extension)
     ui_overlay.extend(bytes(-len(ui_overlay) % 4))
+    extra_base = profile.ui_code_base + len(ui_overlay)
+    if extra_data:
+        ui_overlay.extend(extra_data)
+        ui_overlay.extend(bytes(-len(ui_overlay) % 4))
     if profile.ui_code_base + len(ui_overlay) > profile.ui_code_limit:
         raise ValueError("Module 9 format-display extension exceeds safe RAM limit")
 
@@ -932,6 +1289,513 @@ def install_format_display(image, image_base, mod11_end_offset, profile=PROFILE_
         profile.ui_code_base,
         len(ui_overlay),
     )
+    return extra_base
+
+
+def install_v3_smooth(image, profile=PROFILE_V300, *, gapless=False):
+    if not profile.is_v300 or profile.v3 is None:
+        raise ValueError("install_v3_smooth requires V3.0.0 / V3.1.0 profile")
+    v3 = profile.v3
+    mod0_off = 0x297CC
+    mod0_base = 0x03050000
+    data0_off = v3.data0_off
+    data0_base = 0x03004000
+
+    def patch_m0(va, expected, replacement):
+        off = mod0_off + (va - mod0_base)
+        if len(expected) != len(replacement) or bytes(image[off:off + len(expected)]) != expected:
+            raise ValueError(f"Unexpected V3 module 0 bytes at 0x{va:08X}")
+        image[off:off + len(replacement)] = replacement
+
+    # A. Double KeyScan SysTick polling (20 ms -> 10 ms, effective 25 Hz -> 50 Hz),
+    #    tune long-press to ~440 ms (0x16), double repeat rate (80 ms / 12.5 Hz),
+    #    and double the power-off hold counter (0x33 -> 0x66) to preserve ~2 s hold.
+    timer_off = data0_off + (0x030046E0 - data0_base)
+    if unpack_from("<I", image, timer_off)[0] != 2:
+        raise ValueError("Unexpected V3 KeyScan timer period")
+    pack_into("<I", image, timer_off, 1)
+
+    patch_m0(0x03061F50, bytes.fromhex("1428"), bytes.fromhex("1628"))
+    patch_m0(0x03061FAA, bytes.fromhex("a0f11402"), bytes.fromhex("a0f11602"))
+    patch_m0(0x03061FE4, bytes.fromhex("1428"), bytes.fromhex("1628"))
+    patch_m0(0x03061FC0, bytes.fromhex("33383128"), bytes.fromhex("66386228"))
+
+    # B. Keep unused FREQ module 12 (200 MHz ARM / 150 MHz AHB) untouched with
+    #    its stock PLL/PCLK divider fields (w5=w6=300M); ui_input_boost_hook
+    #    gates boost on battery-only (VBUS=0, USB/UAC inactive, screen ON).
+    freq12_off = mod0_off + (v3.freq_table + 12 * 28 - mod0_base)
+    expected_freq12 = (12, 200_000_000, 150_000_000, 150_000_000, 75_000_000, 300_000_000, 300_000_000)
+    if unpack_from("<7I", image, freq12_off) != expected_freq12:
+        raise ValueError("Unexpected V3 FREQ table entry 12")
+
+    # Fix stock V3 FB_SetWindow y2 clamp copy-paste bug (0x1e0 -> 0xa3) so
+    # win_y2 / dirty_max_y can never exceed physical panel height 162 (0xa2).
+    patch_m0(0x0306547E, bytes.fromhex("b3f5f07f"), bytes.fromhex("b3f1a30f"))
+
+    # Assemble single-window UI_FILL_RECT / FB_FillRect (D) and interactive CPU boost (B).
+    sections = (
+        (0x030644E8, 0x03064532, "ui_fill_rect_fast"),
+        (0x03065A00, 0x03065A42, "fb_fill_fg_fast"),
+        (0x03065A42, 0x03065A80, "fb_fill_18a5_fast"),
+        (v3.boost_slot, v3.boost_slot_end, "ui_input_boost_hook"),
+    )
+    source = Path(__file__).with_name("ui_smooth_v3.S").read_text(encoding="utf-8")
+    if gapless:
+        # Compact ui_input_boost_hook (sharing 0x03022000 base & literal pool)
+        # to include BOTH the AudioDmaRun live-DMA guard AND the global SetSysFreq
+        # guard right inside the existing 124 B dead slot!
+        boost_idx = source.index("ui_input_boost_hook:")
+        boost_end = source.index(".org __BOOST_SLOT_END__")
+        compact_boost = (
+            "ui_input_boost_hook:\n"
+            "    push {r4, r5, lr}\n"
+            "    ldr  r4, [sb]\n"
+            "    ldr  r5, L_ram_base\n"
+            "    ldr  r2, [r5, #0xDF8]\n"
+            "    lsls r0, r2, #27\n"
+            "    lsrs r0, r0, #30\n"
+            "    bne  boost_ret\n"
+            "    ldr  r0, L_usb_reg\n"
+            "    ldr  r0, [r0]\n"
+            "    lsls r0, r0, #30\n"
+            "    bmi  boost_off\n"
+            "    ldr  r0, [r5, #0xA30]\n"
+            "    cbnz r0, boost_ret\n"
+            "    ldrb.w r0, [r5, #0x9EC]\n"
+            "    cbnz r0, boost_off\n"
+            "    ldrb.w r0, [r5, #0x2AC]\n"
+            "    lsrs r0, r0, #1\n"
+            "    bcs  boost_on\n"
+            "    ldr  r1, [r6, #0x5c]\n"
+            "    subs r0, r4, r1\n"
+            "    cmp  r0, #100\n"
+            "    bhs  boost_off\n"
+            "boost_on:\n"
+            "    lsls r0, r2, #19\n"
+            "    bmi  boost_ret\n"
+            "    ldr  r0, L_freq_tbl\n"
+            "    ldr  r0, [r0]\n"
+            "    cmp.w r0, #0x0ac00000\n"
+            "    bhs  boost_ret\n"
+            "    movs r0, #12\n"
+            f"    bl   0x{v3.fn_freq_enter:08x}\n"
+            "    b    boost_ret\n"
+            "boost_off:\n"
+            "    lsls r0, r2, #19\n"
+            "    bpl  boost_ret\n"
+            "    movs r0, #12\n"
+            f"    bl   0x{v3.fn_freq_exit:08x}\n"
+            "boost_ret:\n"
+            "    mov  r0, r4\n"
+            "    pop  {r4, r5, pc}\n"
+            "setsysfreq_guard:\n"
+            "    ldr  r2, L_ram_base\n"
+            "    ldr  r2, [r2, #0xA30]\n"
+            "    cbz  r2, run_setsysfreq\n"
+            "    movs r0, #0\n"
+            "    bx   lr\n"
+            "run_setsysfreq:\n"
+            "    push.w {r4, r5, r6, r7, r8, lr}\n"
+            f"    b.w  0x{v3.fn_setsysfreq + 4:08x}\n"
+            ".align 2\n"
+            "L_ram_base: .word 0x03022000\n"
+            "L_usb_reg:  .word 0x500100E8\n"
+            "L_freq_tbl: .word 0x030055A4\n"
+        )
+        source = source[:boost_idx] + compact_boost + source[boost_end:]
+    assembly = (
+        source.replace("__UI_FILL_RECT_END__", hex(0x03064532))
+        .replace("__FB_FILL_FG__", hex(0x03065A00))
+        .replace("__FB_FILL_18A5__", hex(0x03065A42))
+        .replace("__FB_FILL_END__", hex(0x03065A80))
+        .replace("__BOOST_SLOT__", hex(v3.boost_slot))
+        .replace("__BOOST_SLOT_END__", hex(v3.boost_slot_end))
+        .replace("__LCD_VTABLE__", f"0x{v3.lcd_vtable:08x}")
+        .replace("__FN_FREQ_ENTER__", f"0x{v3.fn_freq_enter:08x}")
+        .replace("__FN_FREQ_EXIT__", f"0x{v3.fn_freq_exit:08x}")
+    )
+    start = sections[0][0]
+    code = assemble_diagnostics(assembly, start)
+    if len(code) != v3.boost_slot_end - start:
+        raise ValueError("Unexpected V3 smooth section layout")
+    for idx, (addr, end, label) in enumerate(sections):
+        first = addr - start
+        last = end - start
+        following = sections[idx + 1][0] - start if idx + 1 < len(sections) else len(code)
+        if any(code[last:following]):
+            raise ValueError(f"V3 smooth {label} overlaps live module 0 code")
+        off = mod0_off + (addr - mod0_base)
+        image[off:off + (end - addr)] = code[first:last]
+
+    # Hook V3 GetKeyVal (0x03062078: ldr.w r0, [sb]) -> bl ui_input_boost_hook.
+    boost_bl = assemble(f"bl 0x{v3.boost_slot:08x}", 0x03062078)
+    patch_m0(0x03062078, bytes.fromhex("d9f80000"), boost_bl)
+
+
+def install_v3_gapless(image, image_base, profile=PROFILE_V300):
+    if not profile.is_v300 or profile.v3 is None:
+        raise ValueError("install_v3_gapless requires V3.0.0 / V3.1.0 profile")
+    v3 = profile.v3
+
+    def mod_span(mod_idx):
+        cl, ce, clen = unpack_from("<III", image, 0x208 + mod_idx * 32)
+        return cl - image_base + 0x200, ce, clen
+
+    def patch_at(foff, expected_hex, replacement):
+        expected = bytes.fromhex(expected_hex)
+        if len(replacement) != len(expected):
+            raise ValueError(f"Gapless patch size mismatch at 0x{foff:06X}")
+        if image[foff:foff + len(expected)] != expected:
+            raise ValueError(f"Unexpected stock bytes at 0x{foff:06X}")
+        image[foff:foff + len(expected)] = replacement
+
+    mod0_off, mod0_base, _ = mod_span(0)
+    mod18_off, mod18_base, _ = mod_span(18)
+    mod33_off, mod33_base, _ = mod_span(33)
+    mod78_off, _, _ = mod_span(78)
+
+    # 1. Fix TWO stock Rockchip FLAC B-core (Mod 78) last-frame drop bugs:
+    #    (a) 0x01002892: Stock checks `decoded - total < 0` (blt), discarding the
+    #        final frame when decoded_samples == total_samples. Replace with
+    #        exact 64-bit `total - decoded >= 0` (bge), same 8 bytes in-place.
+    #    (b) 0x01002A3A (ParseSTREAMINFO): Stock calls get_bits(32) at bit offset
+    #        108 (108 % 8 == 4), corrupting total_samples to (real_total & ~0xF0)
+    #        on 15/16 of all FLAC files. Read top 4 bits first (aligning 108 -> 112),
+    #        then bottom 32 bits cleanly.
+    flac_fix = assemble("subs r3, r3, r1; sbcs.w r0, r0, r2; bge 0x285a", 0x2892)
+    patch_at(mod78_off + 0x2892, "c91a72eb0000dfdb", flac_fix)
+
+    flac_si_fix = assemble_diagnostics(
+        "movs r1, #4\n"
+        "mov r0, sp\n"
+        "bl 0x01001894\n"
+        "str r0, [r4, #0x1c]\n"
+        "movs r1, #0x20\n"
+        "mov r0, sp\n"
+        "bl 0x0100195e\n"
+        "str r0, [r4, #0x18]\n"
+        "nop\nnop\nnop\nnop\nnop\nnop\n",
+        0x01002A3A,
+    )
+    patch_at(
+        mod78_off + 0x2A3A,
+        "20216846fef78eff00010021c4e9060104216846fef721ffa26940ea0201a161",
+        flac_si_fix,
+    )
+
+    # 1b. NOP Mod 18 cover-art FREQ_Enter(0x1A) / FREQ_Exit(0x1A) + hook Mod 0
+    #     SetSysFreq -> setsysfreq_guard (placed inside dead boost slot alongside
+    #     compacted ui_input_boost_hook): blocks any mid-playback DmaSuspend(ch=5)
+    #     + SysPLL re-lock during CUE UI refresh while keeping AudioDMA_ISR,
+    #     AudioDecode normal path, Mod 54, AudioStart, and AudioStop 100% STOCK!
+    nop4 = b"\x00\xbf\x00\xbf"
+    m18_enter_va, m18_enter_hex = v3.mod18_freq_enter
+    m18_exit_va, m18_exit_hex = v3.mod18_freq_exit
+    patch_at(mod18_off + (m18_enter_va - mod18_base), m18_enter_hex, nop4)
+    patch_at(mod18_off + (m18_exit_va - mod18_base), m18_exit_hex, nop4)
+
+    setsysfreq_guard_va = v3.setsysfreq_guard_va
+    if image[mod0_off + (setsysfreq_guard_va - 2 - mod0_base) : mod0_off + (setsysfreq_guard_va - mod0_base)] != b"\x30\xbd":
+        raise ValueError("Unexpected setsysfreq_guard offset after ui_input_boost_hook")
+    setsysfreq_hook = assemble_diagnostics(f"b.w 0x{setsysfreq_guard_va:08x}\n", v3.fn_setsysfreq)
+    patch_at(mod0_off + (v3.fn_setsysfreq - mod0_base), "2de9f041", setsysfreq_hook)
+
+    # 2. Hook ONLY the CUE boundary stop inside Mod 0 AudioDecode (28 B):
+    #    Normal non-CUE playback NEVER executes this path (100% stock!).
+    #    When CueMode == 1 && CurrentTime >= CueEndTime, call cue_decode_boundary_check
+    #    (0x03092304): returns non-zero codec_ret -> branch to continue streaming
+    #    seamlessly; returns 0 -> pop and exit (exact stock CUE stop!).
+    cue_stop_va, cue_cont_va, cue_stop_hex = v3.audiodecode_cue_stop
+    cue_dec_hook = assemble_diagnostics(
+        "bl 0x03092304\n"
+        "cmp r0, #0\n"
+        f"bne 0x{cue_cont_va:08x}\n"
+        "add sp, #0x104\n"
+        "pop.w {r4, r5, r6, r7, r8, sb, pc}\n"
+        "nop\nnop\nnop\nnop\nnop\nnop\nnop\n",
+        cue_stop_va,
+    )
+    patch_at(mod0_off + (cue_stop_va - mod0_base), cue_stop_hex, cue_dec_hook)
+
+    # 3. Assemble cue_gapless_v3.S into unused overlay Mod 35 @ 0x03092300.
+    mod35_base = 0x03092300
+    mod35_limit = 0x03092F00
+    source = Path(__file__).with_name("cue_gapless_v3.S").read_text(encoding="utf-8")
+    source = apply_profile_symbols(source, profile)
+    source = (
+        source.replace("__FN_FREQ_ENTER__", f"0x{v3.fn_freq_enter:08x}")
+        .replace("__FN_FREQ_EXIT__", f"0x{v3.fn_freq_exit:08x}")
+        .replace("__FN_SEND_MSG__", f"0x{v3.fn_send_msg:08x}")
+        .replace("__FN_CLEAR_MSG__", f"0x{v3.fn_clear_msg:08x}")
+        .replace("__FN_MOD_LOAD__", f"0x{v3.fn_mod_load:08x}")
+        .replace("__FN_AUDIO_START__", f"0x{v3.fn_audio_start:08x}")
+        .replace("__FN_AUDIO_STOP__", f"0x{v3.fn_audio_stop:08x}")
+        .replace("__ADDR_FATFS_MODE__", f"0x{v3.fatfs_mode:08x}")
+        .replace("__ADDR_FATFS_CLUSTER_BASE__", f"0x{v3.fatfs_cluster_base:08x}")
+    )
+    syms = {
+        m.group(1): int(m.group(2), 0)
+        for m in re.finditer(r"^\.equ\s+(\w+),\s*(0x[0-9a-fA-F]+|\d+)", source, re.M)
+    }
+    pre = re.sub(
+        r"(?m)^[ \t]*(bl|b\.w)[ \t]+(\w+)(?:[ \t]*/\*.*?\*/)?[ \t]*$",
+        lambda m: f"    {m.group(1)} 0x{syms[m.group(2)]:08x}" if m.group(2) in syms else m.group(0),
+        source,
+    )
+    mod35_code = bytearray(assemble_diagnostics(pre, mod35_base))
+    mod35_code.extend(bytes(-len(mod35_code) % 4))
+    if mod35_base + len(mod35_code) > mod35_limit:
+        raise ValueError(f"Mod 35 CUE gapless code ({len(mod35_code)} B) exceeds IRAM budget")
+
+    mod9_off, _, mod9_len = mod_span(9)
+    mod35_off = (mod9_off + mod9_len + 3) & ~3
+    mod35_end = mod35_off + len(mod35_code)
+    if mod35_end > profile.padding_end or any(image[mod35_off:mod35_end]):
+        old_m9_off = profile.ui_code_offset
+        old_m9_end = old_m9_off + profile.ui_code_size
+        if len(mod35_code) > profile.ui_code_size:
+            raise ValueError(
+                f"Mod 35 code ({len(mod35_code)} B) exceeds vacated Mod 9 ROM slot ({profile.ui_code_size} B)"
+            )
+        mod35_off = old_m9_off
+        mod35_end = mod35_off + len(mod35_code)
+        image[old_m9_off:old_m9_end] = bytes(profile.ui_code_size)
+    mod35_rec = 0x208 + 35 * 32
+    _, _, old_m35_len, _, _, old_m35_dlen, _, old_m35_blen = unpack_from("<8I", image, mod35_rec)
+    if old_m35_len or old_m35_dlen or old_m35_blen:
+        raise ValueError("Expected Mod 35 slot to be empty in stock V3.x")
+    image[mod35_off:mod35_end] = mod35_code
+    pack_into(
+        "<III",
+        image,
+        mod35_rec,
+        image_base + mod35_off - 0x200,
+        mod35_base,
+        len(mod35_code),
+    )
+
+    # 4. Hook Mod 33 AudioStart (20 bytes):
+    #    Load Mod 35 (0x23) then call cue_start_init (0x03092300).
+    m33_start_va, m33_start_hex = v3.mod33_start_hook
+    start_hook = assemble_diagnostics(
+        "movs r1, #7\n"
+        "movs r0, #0x23\n"
+        f"bl 0x{v3.fn_mod_load:08x}\n"
+        "bl 0x03092300\n"
+        "nop\nnop\nnop\nnop\n",
+        m33_start_va,
+    )
+    patch_at(mod33_off + (m33_start_va - mod33_base), m33_start_hex, start_hook)
+
+    # 5. Fix stock Mod 33 AudioCueSeek +1500 ms offset bug:
+    #    Stock added +0x5DC (1500 ms) to CueStartTime, causing Track 1 (00:00:00) to
+    #    seek to 1.5 s and manual skips to land 1.5 s late. NOP both so Track 1 starts
+    #    at exact 00:00.000 and manual track jumps land on exact CueStartTime.
+    for seek_va in v3.mod33_cue_seek:
+        patch_at(mod33_off + (seek_va - mod33_base), "00f2dc50", nop4)
+
+    # 6. Hook Mod 33 MSG_AUDIO_FILE_END (0xF6) dispatch (6 bytes):
+    #    Replace `movs r0, #0; bl AudioStop` with `nop; bl cue_on_eof`.
+    #    Non-CUE tracks immediately run 100% stock AudioStop(0)!
+    m33_eof_va, m33_eof_hex = v3.mod33_eof_hook
+    eof_hook = assemble_diagnostics("nop\nbl 0x03092308\n", m33_eof_va)
+    patch_at(mod33_off + (m33_eof_va - mod33_base), m33_eof_hex, eof_hook)
+
+    # 7. Fix stock Mod 40 Media Library Album Track Ordering:
+    #    Stock Mod 39 packs [rec+0x14..+0x2B] as DISCNUMBER(4) + TRACKNUMBER(4)
+    #    + Filename(4) in UTF-16LE, but Mod 40 only read 8 bytes (DISCNUMBER alone!),
+    #    ignoring TRACKNUMBER completely. Place our 132 B helper inside Mod 40's
+    #    verified-dead 156 B function slot (zero callers across all 91 modules).
+    mod40_off, mod40_base, _ = mod_span(40)
+    mod40_helper_va = v3.mod40_helper_va
+    mod40_helper_limit = v3.mod40_helper_limit
+    mod40_helper_asm = (
+        "cmp r6, #0x14\n"
+        "beq read_track_key\n"
+        f"b.w 0x{v3.fn_mod40_read:08x}\n"
+        "read_track_key:\n"
+        "push {r4, r5, r6, lr}\n"
+        "sub sp, #0x18\n"
+        "mov r4, r3\n"
+        "movs r2, #0x18\n"
+        "mov r3, sp\n"
+        f"bl 0x{v3.fn_mod40_read:08x}\n"
+        "mov r0, sp\n"
+        "bl parse_4digits\n"
+        "mov r5, r0\n"
+        "add r0, sp, #8\n"
+        "bl parse_4digits\n"
+        "mov r6, r0\n"
+        "cmp r6, #0\n"
+        "beq no_track_tag\n"
+        "add.w r5, r5, #0x100\n"
+        "add.w r6, r6, #0x100\n"
+        "strh r5, [r4, #0]\n"
+        "strh r6, [r4, #2]\n"
+        "ldrh r0, [sp, #0x10]\n"
+        "strh r0, [r4, #4]\n"
+        "ldrh r0, [sp, #0x12]\n"
+        "strh r0, [r4, #6]\n"
+        "b track_key_done\n"
+        "no_track_tag:\n"
+        "ldrh r0, [sp, #0x10]\n"
+        "cmp r0, #0\n"
+        "bne no_track_fn\n"
+        "ldr r0, [sp, #4]\n"
+        "ldr r1, [sp, #0]\n"
+        "str r0, [r4, #0]\n"
+        "str r1, [r4, #4]\n"
+        "b track_key_done\n"
+        "no_track_fn:\n"
+        "movw r0, #0x4dfe\n"
+        "strh r0, [r4, #0]\n"
+        "ldrh r0, [sp, #0x10]\n"
+        "strh r0, [r4, #2]\n"
+        "ldrh r0, [sp, #0x12]\n"
+        "strh r0, [r4, #4]\n"
+        "ldrh r0, [sp, #0x14]\n"
+        "strh r0, [r4, #6]\n"
+        "track_key_done:\n"
+        "add sp, #0x18\n"
+        "pop {r4, r5, r6, pc}\n"
+        "parse_4digits:\n"
+        "movs r1, #0\n"
+        "movs r2, #4\n"
+        "p4_loop:\n"
+        "ldrh r3, [r0], #2\n"
+        "subs r3, #0x30\n"
+        "cmp r3, #9\n"
+        "bhi p4_skip\n"
+        "add.w r1, r1, r1, lsl #2\n"
+        "add.w r1, r3, r1, lsl #1\n"
+        "p4_skip:\n"
+        "subs r2, r2, #1\n"
+        "bne p4_loop\n"
+        "movw r3, #0x4c00\n"
+        "cmp r1, r3\n"
+        "it hi\n"
+        "movhi r1, r3\n"
+        "mov r0, r1\n"
+        "bx lr\n"
+    )
+    mod40_helper = assemble_diagnostics(mod40_helper_asm, mod40_helper_va)
+    if mod40_helper_va + len(mod40_helper) > mod40_helper_limit:
+        raise ValueError(f"Mod 40 album-sort helper ({len(mod40_helper)} B) exceeds dead slot")
+    mod40_dead_off = mod40_off + (mod40_helper_va - mod40_base)
+    if image[mod40_dead_off:mod40_dead_off + 4] != bytes.fromhex("2de9f041"):
+        raise ValueError(f"Unexpected Mod 40 dead-slot prologue at 0x{mod40_helper_va:08X}")
+    image[mod40_dead_off:mod40_dead_off + len(mod40_helper)] = mod40_helper
+    m40_bl_va, m40_bl_hex = v3.mod40_sort_bl
+    mod40_bl = assemble_diagnostics(f"bl 0x{mod40_helper_va:08x}\n", m40_bl_va)
+    patch_at(mod40_off + (m40_bl_va - mod40_base), m40_bl_hex, mod40_bl)
+
+    # 8. Add "无缝播放 / Gapless" toggle inside "循环设置 / Loop setting" (node 0x00F5):
+    #    Persisted at [SYS_CFG + 0x1A2] (0 = ON default, 1 = OFF), which Mod 1
+    #    already loads/validates on boot and Mod 32 saves via SaveSysInformation.
+    #    Repurpose dead Recording submenu nodes 0x012D / 0x012E / 0x012F across
+    #    all 21 language tables and hook Mod 32 highlight + action jump table.
+    menu_base = v3.menu_base
+    menu_stride = 454 * 0x102
+    gapless_labels = {
+        0: "无缝播放",
+        1: "無縫播放",
+        3: "ギャップレス",
+    }
+    for lang in range(21):
+        tb = menu_base + lang * menu_stride
+        f5_off = tb + 0x00F5 * 0x102
+        fb_off = tb + 0x00FB * 0x102
+        fc_off = tb + 0x00FC * 0x102
+        fd_off = tb + 0x00FD * 0x102
+        d_off = tb + 0x012D * 0x102
+        e_off = tb + 0x012E * 0x102
+        f_off = tb + 0x012F * 0x102
+        if unpack_from("<HHH", image, f5_off) != (0x00F5, 0x00EE, 0x0002):
+            raise ValueError(f"Unexpected menu node 0x00F5 in language {lang}")
+        # Node 0x00F5 (循环设置): child_count 2 -> 3, child[2] = 0x012D
+        pack_into("<H", image, f5_off + 0x0E, 3)
+        pack_into("<H", image, f5_off + 0x14, 0x012D)
+        # Node 0x00FB (文件夹跳曲): next_sibling 0xFFFF -> 0x012D
+        pack_into("<H", image, fb_off + 0x0A, 0x012D)
+        # Node 0x012D (无缝播放 / Gapless): parent=0x00F5, idx=2, first=0x012E, prev=0x00FB, cnt=2
+        lbl_bytes = (gapless_labels.get(lang, "Gapless") + "\x00").encode("utf-16le")
+        node_12d = bytearray(b"\xff" * 0x3A + b"\x00" * (0x102 - 0x3A))
+        pack_into("<10H", node_12d, 0, 0x012D, 0x00F5, 2, 0x012E, 0x00FB, 0xFFFF, 0xFFFF, 2, 0x012E, 0x012F)
+        node_12d[0x3A:0x3A + len(lbl_bytes)] = lbl_bytes
+        image[d_off:d_off + 0x102] = node_12d
+        # Node 0x012E (关闭 / Off): copy native localized Off label from 0x00FC
+        node_12e = bytearray(b"\xff" * 0x3A + image[fc_off + 0x3A:fc_off + 0x102])
+        pack_into("<8H", node_12e, 0, 0x012E, 0x012D, 0, 0xFFFF, 0xFFFF, 0x012F, 0x003D, 0)
+        image[e_off:e_off + 0x102] = node_12e
+        # Node 0x012F (开启 / On): copy native localized On label from 0x00FD
+        node_12f = bytearray(b"\xff" * 0x3A + image[fd_off + 0x3A:fd_off + 0x102])
+        pack_into("<8H", node_12f, 0, 0x012F, 0x012D, 1, 0xFFFF, 0x012E, 0xFFFF, 0x003E, 0)
+        image[f_off:f_off + 0x102] = node_12f
+
+    mod32_off, mod32_base, _ = mod_span(32)
+    # Place highlight hook + action handler in dead FM Radio setter (70 B, only
+    # referenced by dead FM menu node 0x011B..0x011F).
+    m32_init_va = v3.mod32_init_va
+    m32_init_code = assemble_diagnostics(
+        "movw r2, #0x12d\n"
+        "cmp r5, r2\n"
+        "bne not_gapless_item\n"
+        "ldrb.w r2, [r7, #0x1a2]\n"
+        "eor r2, r2, #1\n"
+        "strh r2, [r4, #0x0c]\n"
+        "strh r0, [r6, #4]\n"
+        f"b.w 0x{v3.mod32_init_done:08x}\n"
+        "not_gapless_item:\n"
+        "cmp.w r5, #0x130\n"
+        f"b.w 0x{v3.mod32_init_cont:08x}\n",
+        m32_init_va,
+    )
+    m32_act_va = v3.mod32_act_va
+    if m32_init_va + len(m32_init_code) > m32_act_va:
+        raise ValueError(f"Mod 32 gapless init hook ({len(m32_init_code)} B) overlaps action handler")
+    m32_act_code = assemble_diagnostics(
+        "ldr r1, =0x0302234c\n"
+        "eor r0, r4, #1\n"
+        "strb.w r0, [r1, #0x1a2]\n"
+        f"b.w 0x{v3.mod32_act_ret:08x}\n",
+        m32_act_va,
+    )
+    if m32_act_va + len(m32_act_code) > v3.mod32_dead_limit:
+        raise ValueError(f"Mod 32 gapless action handler ({len(m32_act_code)} B) exceeds dead FM slot")
+    m32_dead_off = mod32_off + (m32_init_va - mod32_base)
+    if image[m32_dead_off:m32_dead_off + 4] != bytes.fromhex("70b5c4b2"):
+        raise ValueError(f"Unexpected Mod 32 dead FM prologue at 0x{m32_init_va:08X}")
+    image[m32_dead_off:m32_dead_off + len(m32_init_code)] = m32_init_code
+    image[mod32_off + (m32_act_va - mod32_base):mod32_off + (m32_act_va - mod32_base) + len(m32_act_code)] = m32_act_code
+
+    # Hook Mod 32 (`cmp.w r5, #0x130`) -> `b.w m32_init_va`
+    m32_init_br = assemble_diagnostics(f"b.w 0x{m32_init_va:08x}\n", v3.mod32_init_hook)
+    patch_at(mod32_off + (v3.mod32_init_hook - mod32_base), "b5f5987f", m32_init_br)
+
+    # Patch Mod 32 action jump table entries 0x012E (Off) and 0x012F (On)
+    jt_delta = pack("<I", m32_act_va - v3.mod32_jt_base)
+    for nid in (0x012E, 0x012F):
+        jt_va = v3.mod32_jt_base + (nid - 0xF0) * 4
+        patch_at(mod32_off + (jt_va - mod32_base), "ce060000", jt_delta)
+
+    # 9. Unlock Album Cover Art & Synced Lyrics for CUE tracks in Mod 27 (MusicWin):
+    #    Stock explicitly skipped cover loading and disabled LRC display across all
+    #    3 themes whenever CueMode == 1. Removing these 4 checks lets merged
+    #    FLAC+CUE+LRC albums display embedded Baseline JPEG cover art and
+    #    continuous synced lyrics seamlessly!
+    mod27_off, mod27_base, _ = mod_span(27)
+    m27_cov_va, m27_cov_target = v3.mod27_cover_hook
+    m27_cov_br = assemble_diagnostics(f"nop\nnop\nnop\nnop\nb.w 0x{m27_cov_target:08x}\n", m27_cov_va)
+    patch_at(mod27_off + (m27_cov_va - mod27_base), "002818bfc8f8007000f00582", m27_cov_br)
+    for lrc_va, lrc_hex in v3.mod27_lrc_hooks:
+        patch_at(mod27_off + (lrc_va - mod27_base), lrc_hex, b"\x00\xbf")
+
+    # 10. Show firmware patch build in Settings -> About (Mod 32):
+    #     "Software:3.x.0\0\0" and "软件版本:3.x.0\0\0" -> "3.x.yy\0" (exact 14 B UTF-16LE).
+    old_ver = v3.about_old_ver.encode("utf-16le")
+    new_ver = v3.about_new_ver.encode("utf-16le")
+    for foff in v3.about_ver_offsets:
+        patch_at(foff, old_ver.hex(), new_ver)
 
 
 def enable_high_speed(image, profile=PROFILE_V200, out_token_handler=None):
@@ -973,7 +1837,7 @@ def enable_high_speed(image, profile=PROFILE_V200, out_token_handler=None):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Build the ECHO V2.0.0 / V3.0.0 USB DAC multi-format firmware image."
+        description="Build the ECHO V2.0.0 / V3.0.0 / V3.1.0 USB DAC multi-format firmware image."
     )
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
@@ -1039,6 +1903,26 @@ def main():
         help="Show active USB DAC PCM format (XXbit / XXXkHz) in top bar on 0215/V3.0.0",
     )
     variant.add_argument(
+        "--high-speed-opt",
+        action="store_true",
+        help="Optimize USB RX, DMA/volume fusion, memset zero, and 32-bit rounded host volume (0217/0317)",
+    )
+    variant.add_argument(
+        "--high-speed-features",
+        action="store_true",
+        help="Add HID media remote fix, live gain/6-filter+192kHz WBF controls, bottom HUD, and stereo VU meter (0218/0318)",
+    )
+    variant.add_argument(
+        "--high-speed-smooth",
+        action="store_true",
+        help="V3.0.0 / V3.1.0: add power-aware UI/key responsiveness upgrades (50 Hz KeyScan, interactive 200 MHz boost, fast single-window rect fill) (0320)",
+    )
+    variant.add_argument(
+        "--high-speed-gapless",
+        action="store_true",
+        help="V3.0.0 / V3.1.0: zero-interrupt single-file FLAC+CUE seamless playback with CUE cover art & lyrics unlocked (100% stock single-track/cross-SR audio path + Mod 0 SetSysFreq live-DMA guard + AudioCueSeek 0ms fix + Mod 40 CUE/Album sort + Loop Setting toggle) (0329/0330)",
+    )
+    variant.add_argument(
         "--high-speed-recovery",
         action="store_true",
         help="Recover a stopped high-speed isochronous OUT transfer in the audio task",
@@ -1072,6 +1956,10 @@ def main():
         stable=args.high_speed_stable,
         five_rates=args.high_speed_5rates,
         format_display=args.high_speed_format_display,
+        opt=args.high_speed_opt,
+        features=args.high_speed_features,
+        smooth=args.high_speed_smooth,
+        gapless=args.high_speed_gapless,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     target = args.output.open("xb")

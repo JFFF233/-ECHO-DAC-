@@ -8,8 +8,11 @@ from extract_echo import rockchip_crc32
 
 STOCK_SHA256 = "c6a3b6c86b141c0a428771f8a611fbd44cc12d561acb033a98640b0bf24f8d57"
 STOCK_SHA256_V300 = "823d03d566c881ecc0b6ee68cd595763020300726738a63463ab342f72919cb0"
+STOCK_SHA256_V310 = "331434d6c14d8046b81d06581097cf25f6e56419e6ee4bd9ac1a2837d323ec60"
 V300_MODULE11_FILE_DELTA = 0x814B8 - 0x7FBA0  # 0x1918
 V300_PACKED_BL_REPLACEMENT = "82b00620b7fbf0f70097f06c69461822ff00e6f7bcf902b029e7"
+V310_MODULE11_FILE_DELTA = 0x81638 - 0x7FBA0  # 0x1A98
+V310_PACKED_BL_REPLACEMENT = "82b00620b7fbf0f70097f06c69461822ff00e6f7a8f902b029e7"
 
 # In-place changes to module 11 of the stock ECHOV200.IMG. Every tuple has
 # the image offset, original bytes, and replacement bytes. Module placement
@@ -96,22 +99,25 @@ PACKED_USB_EDITS = (
 )
 
 
-def build_image(source, *, packed_usb=False):
+def build_image(source, *, packed_usb=False, compute_crc=True):
     digest = hashlib.sha256(source).hexdigest()
     if digest == STOCK_SHA256:
         delta = 0
-        is_v300 = False
+        packed_bl_rep = None
     elif digest == STOCK_SHA256_V300:
         delta = V300_MODULE11_FILE_DELTA
-        is_v300 = True
+        packed_bl_rep = V300_PACKED_BL_REPLACEMENT
+    elif digest == STOCK_SHA256_V310:
+        delta = V310_MODULE11_FILE_DELTA
+        packed_bl_rep = V310_PACKED_BL_REPLACEMENT
     else:
-        raise ValueError("Expected the stock SNOWSKY ECHO V2.0.0 or V3.0.0 image")
+        raise ValueError("Expected the stock SNOWSKY ECHO V2.0.0, V3.0.0 or V3.1.0 image")
 
     patched = bytearray(source)
     edits = EDITS + (PACKED_USB_EDITS if packed_usb else ())
     for offset, old_hex, new_hex in edits:
-        if is_v300 and offset == 0x00080034:
-            new_hex = V300_PACKED_BL_REPLACEMENT
+        if packed_bl_rep is not None and offset == 0x00080034:
+            new_hex = packed_bl_rep
         target_offset = offset + delta
         original = bytes.fromhex(old_hex)
         replacement = bytes.fromhex(new_hex)
@@ -120,8 +126,10 @@ def build_image(source, *, packed_usb=False):
             raise ValueError(f"Patch precondition failed at 0x{target_offset:08X}")
         patched[target_offset:end] = replacement
 
-    checksum = rockchip_crc32(memoryview(patched)[:-4])
-    struct.pack_into("<I", patched, len(patched) - 4, checksum)
+    checksum = 0
+    if compute_crc:
+        checksum = rockchip_crc32(memoryview(patched)[:-4])
+        struct.pack_into("<I", patched, len(patched) - 4, checksum)
     return patched, checksum
 
 

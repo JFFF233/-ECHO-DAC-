@@ -8,6 +8,10 @@ __pycache__/
 /REVERSE-ENGINEERING.local.md
 /FEATURES.md
 /rea.ps1
+/ECHO V*/
+/EchoCueStudio.exe.WebView2/
+/echo-cue-studio/target/
+node_modules/
 /UAC-*/
 /UAC24-*/
 

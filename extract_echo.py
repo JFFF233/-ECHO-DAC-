@@ -32,14 +32,87 @@ def span(data, offset, length, limit):
     return memoryview(data)[offset:offset + length]
 
 
+_ROCKCHIP_CRC32_POLY = 0x04C10DB7
+_ROCKCHIP_CRC32_TABLE = None
+_ROCKCHIP_CRC32_SHIFT_CACHE = {}
+
+
+def _rockchip_crc32_table():
+    global _ROCKCHIP_CRC32_TABLE
+    if _ROCKCHIP_CRC32_TABLE is None:
+        table = []
+        for byte in range(256):
+            value = byte << 24
+            for _ in range(8):
+                polynomial = _ROCKCHIP_CRC32_POLY if value & 0x80000000 else 0
+                value = ((value << 1) ^ polynomial) & 0xFFFFFFFF
+            table.append(value)
+        _ROCKCHIP_CRC32_TABLE = tuple(table)
+    return _ROCKCHIP_CRC32_TABLE
+
+
+def _gf2_mat_vec(matrix, vector):
+    result = 0
+    for bit in range(32):
+        if (vector >> bit) & 1:
+            result ^= matrix[bit]
+    return result
+
+
+def _crc_shift_tables(n_bytes):
+    cached = _ROCKCHIP_CRC32_SHIFT_CACHE.get(n_bytes)
+    if cached is not None:
+        return cached
+    matrix = [(1 << (bit + 1)) for bit in range(31)] + [_ROCKCHIP_CRC32_POLY]
+    for _ in range(3):
+        matrix = [_gf2_mat_vec(matrix, row) for row in matrix]
+    shift = [1 << bit for bit in range(32)]
+    power = n_bytes
+    while power:
+        if power & 1:
+            shift = [_gf2_mat_vec(matrix, row) for row in shift]
+        matrix = [_gf2_mat_vec(matrix, row) for row in matrix]
+        power >>= 1
+    tables = tuple(
+        tuple(_gf2_mat_vec(shift, byte << shift_bits) for byte in range(256))
+        for shift_bits in (0, 8, 16, 24)
+    )
+    _ROCKCHIP_CRC32_SHIFT_CACHE[n_bytes] = tables
+    return tables
+
+
 def rockchip_crc32(data):
-    table = []
-    for byte in range(256):
-        value = byte << 24
-        for _ in range(8):
-            polynomial = 0x04C10DB7 if value & 0x80000000 else 0
-            value = ((value << 1) ^ polynomial) & 0xFFFFFFFF
-        table.append(value)
+    table = _rockchip_crc32_table()
+    length = len(data)
+    if length >= 65536:
+        try:
+            import numpy as np
+        except ImportError:
+            np = None
+        if np is not None:
+            stripes = 4096
+            rows = length // stripes
+            arr = np.frombuffer(data, dtype=np.uint8)
+            np_table = np.asarray(table, dtype=np.uint32)
+            view = arr[:rows * stripes].reshape(stripes, rows)
+            crcs = np.zeros(stripes, dtype=np.uint32)
+            shift8 = np.uint32(8)
+            shift24 = np.uint32(24)
+            for col in range(rows):
+                crcs = (crcs << shift8) ^ np_table[(crcs >> shift24) ^ view[:, col]]
+            t0, t1, t2, t3 = _crc_shift_tables(rows)
+            crc = 0
+            for part in crcs.tolist():
+                crc = (
+                    t0[crc & 0xFF]
+                    ^ t1[(crc >> 8) & 0xFF]
+                    ^ t2[(crc >> 16) & 0xFF]
+                    ^ t3[(crc >> 24) & 0xFF]
+                    ^ part
+                )
+            for byte in data[rows * stripes:]:
+                crc = ((crc << 8) & 0xFFFFFFFF) ^ table[(crc >> 24) ^ byte]
+            return crc
 
     crc = 0
     for byte in data:
