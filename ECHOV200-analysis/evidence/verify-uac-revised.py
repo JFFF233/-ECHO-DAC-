@@ -1183,7 +1183,7 @@ if format_display:
         put(0x03022330, tick)
         ui_events.clear()
         execute(fn_usb_win_paint)
-        # ECHO MINI's physical panel/framebuffer is 480 x 163: no draw may exceed it.
+        # ECHO's physical panel/framebuffer is 480 x 163: no draw may exceed it.
         for e in ui_events:
             if e[0] == "clear":
                 assert 0 <= e[1] <= e[3] <= 479 and 0 <= e[2] <= e[4] <= 162, e

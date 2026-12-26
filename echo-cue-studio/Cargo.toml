@@ -2,7 +2,7 @@
 name = "echo-cue-studio"
 version = "1.0.0"
 edition = "2021"
-description = "ECHO MINI 0328 Lossless Album FLAC+CUE Merger with Apple Liquid Glass UI"
+description = "ECHO 0330 Lossless Album FLAC+CUE Merger with Apple Liquid Glass UI"
 
 [[bin]]
 name = "EchoCueStudio"

@@ -65,7 +65,7 @@ export default function App() {
   const [dragActive, setDragActive] = useState<boolean>(false)
   const [albums, setAlbums] = useState<AlbumItem[]>([])
   const [activeDir, setActiveDir] = useState<string | null>(null)
-  const [appVersion, setAppVersion] = useState<string>('ECHO MINI 0329')
+  const [appVersion, setAppVersion] = useState<string>('ECHO 0330')
 
   const mergeResolvers = useRef<Map<string, PendingResolver<MergeResult>>>(new Map())
   const dirResolvers = useRef<Map<string, (path: string | null) => void>>(new Map())
@@ -426,7 +426,7 @@ export default function App() {
                   将分轨专辑拖入此处
                 </h1>
                 <p className="text-[13px] leading-relaxed text-[var(--muted-foreground)]">
-                  纯 Rust 引擎无损合并为 ECHO MINI 0329 专用整轨 FLAC + CUE + 同步 LRC，
+                  纯 Rust 引擎无损合并为 ECHO 专用整轨 FLAC + CUE + 同步 LRC，
                   <br />
                   24-bit 自动采用 2048 防溢出块长，封面自动转 Baseline JPEG，零依赖开箱即用。
                 </p>
@@ -709,7 +709,7 @@ export default function App() {
                 <div className="text-[12px] text-[var(--muted-foreground)]">
                   {activeAlbum.result ? (
                     <span>
-                      已输出 <span className="font-mono text-[var(--foreground)]">{formatBytes(activeAlbum.result.audio_size_bytes)}</span> · 拷入 ECHO MINI 后请执行「更新媒体库」
+                      已输出 <span className="font-mono text-[var(--foreground)]">{formatBytes(activeAlbum.result.audio_size_bytes)}</span> · 拷入 ECHO 后请执行「更新媒体库」
                     </span>
                   ) : (
                     <span>可继续拖入更多专辑文件夹；纯 Rust 零依赖无损编码</span>

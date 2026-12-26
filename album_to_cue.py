@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-album_to_cue.py -- Lossless Album Merger (Split FLAC/WAV -> Single FLAC/WAV + ECHO MINI CUE)
+album_to_cue.py -- Lossless Album Merger (Split FLAC/WAV -> Single FLAC/WAV + ECHO CUE)
 
-Designed for SNOWSKY ECHO MINI V3.0.0 (0328+ zero-interrupt CUE seamless firmware):
+Designed for SNOWSKY ECHO V3.0.0 (0328+ zero-interrupt CUE seamless firmware):
   1. Reads exact sample counts, audio format, Vorbis Comments, and embedded cover art
      directly from split .flac (or .wav) tracks using pure Python (zero pip dependencies).
   2. Concatenates all tracks bit-perfectly into ONE fixed-blocksize (4096) lossless .flac
@@ -97,7 +97,7 @@ def _natural_key(name: str) -> list:
 
 
 def _sanitize_cue_text(text: str, max_bytes: int = 120) -> str:
-    """Sanitize metadata for ECHO MINI Mod 38 CUE parser (no raw double quotes, <= 120 UTF-8 bytes)."""
+    """Sanitize metadata for ECHO Mod 38 CUE parser (no raw double quotes, <= 120 UTF-8 bytes)."""
     s = (text or "").replace("\r", " ").replace("\n", " ").replace("\t", " ")
     s = s.replace('"', "'").strip()
     while len(s.encode("utf-8")) > max_bytes:
@@ -341,7 +341,7 @@ def inject_flac_metadata(
         raise ValueError("Merged output missing STREAMINFO")
 
     # Build VORBIS_COMMENT payload (type 4)
-    vendor = b"album_to_cue.py (ECHO MINI 0328)"
+    vendor = b"album_to_cue.py (ECHO 0328)"
     entries = [f"{k}={v}".encode("utf-8") for k, v in tags.items() if v]
     vc = bytearray(struct.pack("<I", len(vendor)) + vendor + struct.pack("<I", len(entries)))
     for e in entries:
@@ -388,7 +388,7 @@ def merge_with_ffmpeg(
     elif bps == 8:
         pcm_fmt, pcm_codec = "u8", "pcm_u8"
     else:
-        raise ValueError(f"Unsupported bits per sample for ECHO MINI FLAC: {bps}")
+        raise ValueError(f"Unsupported bits per sample for ECHO FLAC: {bps}")
 
     enc_cmd = [
         ffmpeg_bin, "-y", "-v", "error",
@@ -539,7 +539,7 @@ def build_cue_text(
         if mm >= 100:
             raise ValueError(
                 f"Album exceeds 99:59:74 (Track {idx} starts at {ts}); "
-                "ECHO MINI Mod 38 CUE parser only supports 2-digit minutes (00..99). "
+                "ECHO Mod 38 CUE parser only supports 2-digit minutes (00..99). "
                 "Please split into Disc 1 / Disc 2."
             )
         t_title = _sanitize_cue_text(t.title or f"Track {idx:02d}")
@@ -578,7 +578,7 @@ def process_album(
     if len(files) < 2:
         raise ValueError(f"Need at least 2 tracks to merge an album (found {len(files)} in {album_dir})")
     if len(files) > 99:
-        raise ValueError(f"ECHO MINI CUE supports up to 99 tracks per CUE (found {len(files)})")
+        raise ValueError(f"ECHO CUE supports up to 99 tracks per CUE (found {len(files)})")
 
     tracks = [parse_flac_info(p) if p.suffix.lower() == ".flac" else parse_wav_info(p) for p in files]
     tracks.sort(key=lambda t: (t.disc_number, t.track_number if t.track_number > 0 else 9999, _natural_key(t.path.name)))
@@ -588,7 +588,7 @@ def process_album(
     ch = tracks[0].channels
     bps = tracks[0].bits_per_sample
     if ch > 2:
-        raise ValueError(f"ECHO MINI only supports mono/stereo (found {ch} channels)")
+        raise ValueError(f"ECHO only supports mono/stereo (found {ch} channels)")
     for t in tracks[1:]:
         if (t.sample_rate, t.channels, t.bits_per_sample) != (sr, ch, bps):
             raise ValueError(
@@ -675,22 +675,22 @@ def process_album(
                 raise RuntimeError(f"Sample count verification failed: got {chk.total_samples}, expected {total_samples}")
             if chk.min_blocksize != chk.max_blocksize or chk.max_blocksize > 16384:
                 raise RuntimeError(
-                    f"ECHO MINI Mod 78 requires fixed blocksize <= 16384 (got {chk.min_blocksize}..{chk.max_blocksize})"
+                    f"ECHO Mod 78 requires fixed blocksize <= 16384 (got {chk.min_blocksize}..{chk.max_blocksize})"
                 )
-            print(f"[校验] FLAC 校验通过: {chk.total_samples:,} 采样点完全一致，固定块长 {chk.min_blocksize} (100% 兼容 ECHO MINI)")
+            print(f"[校验] FLAC 校验通过: {chk.total_samples:,} 采样点完全一致，固定块长 {chk.min_blocksize} (100% 兼容 ECHO)")
 
     cue_text = build_cue_text(out_audio.name, album_title, album_artist, date, genre, tracks, sr)
     out_cue = out_dir / f"{safe_base}.cue"
     # UTF-8 with BOM (EF BB BF) -> triggers Mod 38 sb=3 UTF-8 mode for CJK titles!
     out_cue.write_bytes(b"\xef\xbb\xbf" + cue_text.encode("utf-8"))
     print(f"[完成] 已生成:\n  音频: {out_audio}\n  分轨: {out_cue}")
-    print("提示: 请将这两个文件一起拷入 ECHO MINI，然后在播放器里执行【更新媒体库】！")
+    print("提示: 请将这两个文件一起拷入 ECHO，然后在播放器里执行【更新媒体库】！")
     return out_audio, out_cue
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="将分轨 FLAC/WAV 专辑无损合并为 ECHO MINI (0328) 专用的整轨 FLAC + UTF-8-BOM CUE"
+        description="将分轨 FLAC/WAV 专辑无损合并为 ECHO (0328) 专用的整轨 FLAC + UTF-8-BOM CUE"
     )
     parser.add_argument("albums", nargs="*", type=Path, help="专辑文件夹路径（可传入多个，或直接拖拽到批处理上）")
     parser.add_argument("-o", "--output", type=Path, default=None, help="指定输出目录（默认在专辑同级生成 [整轨CUE] 目录）")

@@ -1,6 +1,6 @@
-# FiiO 飞傲雪漫天 SNOWSKY ECHO MINI 社区增强固件（USB DAC 32bit/192kHz · 无缝播放 · VU 表 · 流畅优化）
+# FiiO 飞傲雪漫天 SNOWSKY ECHO 社区增强固件（USB DAC 32bit/192kHz · 无缝播放 · VU 表 · 流畅优化）
 
-基于官方 **V3.1.0** 的 **FiiO / SNOWSKY ECHO MINI（飞傲雪漫天）** 第三方社区增强固件（机内「设置 → 本机信息」显示 **`3.1.30`**，USB 修订号 `0x0330`）。完整保留官方 V3.1.0 全部功能与修复，新增 **32-bit/192kHz UAC2 高速 USB DAC、实时格式 HUD / 立体声 VU 表与增益滤波切换、全机操作流畅度优化、整轨 FLAC+CUE 零中断无缝播放（支持封面与同步歌词）与专辑音轨号排序修复**，并配套独立桌面整轨工具 [EchoCueStudio.exe](EchoCueStudio.exe)。
+基于官方 **V3.1.0** 的 **FiiO / SNOWSKY ECHO（飞傲雪漫天）** 第三方社区增强固件（机内「设置 → 本机信息」显示 **`3.1.30`**，USB 修订号 `0x0330`）。完整保留官方 V3.1.0 全部功能与修复，新增 **32-bit/192kHz UAC2 高速 USB DAC、实时格式 HUD / 立体声 VU 表与增益滤波切换、全机操作流畅度优化、整轨 FLAC+CUE 零中断无缝播放（支持封面与同步歌词）与专辑音轨号排序修复**，并配套独立桌面整轨工具 [EchoCueStudio.exe](EchoCueStudio.exe)。
 
 ## 新增功能
 
@@ -44,7 +44,7 @@
 
 ### 5. 配套整轨合并工具
 
-- **[EchoCueStudio.exe](EchoCueStudio.exe)**：Windows 独立桌面软件（零外部依赖，源码位于 [echo-cue-studio/](echo-cue-studio/)）。拖入分轨专辑文件夹（`.flac` / `.wav` / `.lrc` / 封面图）即可一键无损合并为 ECHO MINI 兼容的整轨 `.flac` + `.cue` + 同步 `.lrc`（24-bit 自动 2048 块长防选曲/快进卡死，自动转换兼容 JPEG 封面）。
+- **[EchoCueStudio.exe](EchoCueStudio.exe)**：Windows 独立桌面软件（零外部依赖，源码位于 [echo-cue-studio/](echo-cue-studio/)）。拖入分轨专辑文件夹（`.flac` / `.wav` / `.lrc` / 封面图）即可一键无损合并为 ECHO 兼容的整轨 `.flac` + `.cue` + 同步 `.lrc`（24-bit 自动 2048 块长防选曲/快进卡死，自动转换兼容 JPEG 封面）。
 - 亦提供命令行脚本 [album_to_cue.py](album_to_cue.py) 与拖拽批处理 [合并专辑为整轨CUE.bat](合并专辑为整轨CUE.bat)。
 
 ## 构建与刷机

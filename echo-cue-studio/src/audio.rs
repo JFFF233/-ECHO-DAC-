@@ -54,8 +54,8 @@ impl PictureBlock {
     }
 
     /// Normalize any cover image (PNG / WebP / BMP / Progressive JPEG / >1000px) to
-    /// ECHO MINI-native Baseline JPEG (image/jpeg, <= 500x500 px, Q88).
-    /// ECHO MINI Mod 18 only supports Baseline JPEG/BMP, and Mod 27 rejects >1000x1000 px!
+    /// ECHO-native Baseline JPEG (image/jpeg, <= 500x500 px, Q88).
+    /// ECHO Mod 18 only supports Baseline JPEG/BMP, and Mod 27 rejects >1000x1000 px!
     pub fn normalize_for_echo(&self) -> PictureBlock {
         let Ok(img) = image::load_from_memory(&self.data) else {
             return self.clone();
@@ -373,7 +373,7 @@ pub fn format_cue_index(sample_offset: u64, sample_rate: u32) -> (String, u64) {
     (format!("{:02}:{:02}:{:02}", mm, ss, ff), mm)
 }
 
-/// Choose ECHO MINI Mod 78-safe fixed blocksize:
+/// Choose ECHO Mod 78-safe fixed blocksize:
 /// Mod 78 has a hardcoded 16,384-byte (0x4000) seek & decode frame buffer.
 /// - 16-bit <= 48 kHz: 4096 samples (typical 8-12 KB < 16 KB)
 /// - 24-bit or > 48 kHz: 2048 samples (max uncompressed 2048*2*3 = 12,288 B < 16,384 B ALWAYS!)
@@ -490,7 +490,7 @@ fn format_lrc_timestamp(total_ms: u64) -> String {
     let ss = total_sec % 60;
     let mm = total_sec / 60;
     if mm >= 100 {
-        // ECHO MINI Mod 27 (0x0307F20C) also natively parses [HH:MM:SS.xx] when char[6] == ':'!
+        // ECHO Mod 27 (0x0307F20C) also natively parses [HH:MM:SS.xx] when char[6] == ':'!
         let hh = mm / 60;
         let rem_mm = mm % 60;
         format!("[{:02}:{:02}:{:02}.{:02}]", hh, rem_mm, ss, cs)
@@ -945,7 +945,7 @@ fn load_sorted_tracks(album_dir: &Path) -> Result<(Vec<TrackMeta>, String), Stri
     }
     if files.len() > 99 {
         return Err(format!(
-            "ECHO MINI CUE 最多支持 99 首曲目（当前有 {} 首）",
+            "ECHO CUE 最多支持 99 首曲目（当前有 {} 首）",
             files.len()
         ));
     }
@@ -988,10 +988,10 @@ fn load_sorted_tracks(album_dir: &Path) -> Result<(Vec<TrackMeta>, String), Stri
     let ch = tracks[0].channels;
     let bps = tracks[0].bits_per_sample;
     if ch == 0 || ch > 2 {
-        return Err(format!("ECHO MINI 仅支持单声道/双声道（检测到 {} 声道）", ch));
+        return Err(format!("ECHO 仅支持单声道/双声道（检测到 {} 声道）", ch));
     }
     if !matches!(bps, 16 | 24) {
-        return Err(format!("ECHO MINI 整轨合并仅支持 16-bit 或 24-bit（检测到 {}-bit）", bps));
+        return Err(format!("ECHO 整轨合并仅支持 16-bit 或 24-bit（检测到 {}-bit）", bps));
     }
     for t in &tracks[1..] {
         if (t.sample_rate, t.channels, t.bits_per_sample) != (sr, ch, bps) {
@@ -1084,7 +1084,7 @@ pub fn inspect_album_dir(album_dir: &Path) -> Result<AlbumInspection, String> {
         let (ts, mm) = format_cue_index(cum, sr);
         if mm >= 100 {
             return Err(format!(
-                "专辑总时长超过 99:59:74（第 {} 首起点 {}），ECHO MINI Mod 38 仅支持两位分钟数，请分碟合并。",
+                "专辑总时长超过 99:59:74（第 {} 首起点 {}），ECHO Mod 38 仅支持两位分钟数，请分碟合并。",
                 idx + 1,
                 ts
             ));
@@ -1361,7 +1361,7 @@ fn inject_flac_metadata(
     let si = streaminfo_payload.ok_or_else(|| "合并输出缺少 STREAMINFO".to_string())?;
 
     // Build VORBIS_COMMENT block (type 4)
-    let vendor = b"EchoCueStudio (ECHO MINI 0329)";
+    let vendor = b"EchoCueStudio (ECHO 0329)";
     let entries: Vec<Vec<u8>> = tags
         .iter()
         .filter(|(_, v)| !v.is_empty())
@@ -1378,7 +1378,7 @@ fn inject_flac_metadata(
 
     let mut si_vec = si.to_vec();
     // Per RFC 9639 §8.2, STREAMINFO min_blocksize excludes the last partial block in fixed-blocksize streams.
-    // Ensure min_blocksize == max_blocksize (2048 or 4096) so ECHO MINI Mod 78 treats it identically to libFLAC/ffmpeg.
+    // Ensure min_blocksize == max_blocksize (2048 or 4096) so ECHO Mod 78 treats it identically to libFLAC/ffmpeg.
     if si_vec.len() >= 4
         && audio_frames.len() >= 2
         && audio_frames[0] == 0xFF
@@ -1462,7 +1462,7 @@ pub fn build_cue_text(
         let (ts, mm) = format_cue_index(cum_samples, sample_rate);
         if mm >= 100 {
             return Err(format!(
-                "第 {} 首起点 {} 超过 99:59:74（ECHO MINI Mod 38 仅支持两位分钟数）",
+                "第 {} 首起点 {} 超过 99:59:74（ECHO Mod 38 仅支持两位分钟数）",
                 num, ts
             ));
         }
@@ -1655,7 +1655,7 @@ where
         verified_blocksize = 0;
         verified_max_fs = 0;
     } else {
-        // Auto-select ECHO MINI Mod 78-safe fixed blocksize:
+        // Auto-select ECHO Mod 78-safe fixed blocksize:
         // 2048 for 24-bit / >48kHz (guaranteed < 12.3 KB <= 16 KB Mod 78 seek/decode buffer!),
         // 4096 for 16-bit <= 48kHz (with automatic 2048 fallback if any frame exceeds 15,000 B!).
         let mut target_bs = recommended_blocksize(bps, sr) as usize;
@@ -1708,13 +1708,13 @@ where
         }
         if chk.min_blocksize != chk.max_blocksize || chk.max_blocksize > 16384 {
             return Err(format!(
-                "ECHO MINI Mod 78 要求固定块长 <= 16384，实际为 {}..{}",
+                "ECHO Mod 78 要求固定块长 <= 16384，实际为 {}..{}",
                 chk.min_blocksize, chk.max_blocksize
             ));
         }
         if chk.max_framesize > 16_000 {
             return Err(format!(
-                "合并后单帧大小 {} B 超出 ECHO MINI 16 KB 解码缓冲上限",
+                "合并后单帧大小 {} B 超出 ECHO 16 KB 解码缓冲上限",
                 chk.max_framesize
             ));
         }

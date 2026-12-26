@@ -203,7 +203,7 @@ fn main() -> wry::Result<()> {
                     push_ui_event(
                         &ipc_proxy,
                         &UiEvent::Ready {
-                            version: "ECHO MINI 0329 · Pure Rust v1.1".to_string(),
+                            version: "ECHO 0330 · Pure Rust v1.1".to_string(),
                         },
                     );
                     if !init_paths_for_ipc.is_empty() {

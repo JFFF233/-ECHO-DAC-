@@ -2,7 +2,7 @@
 .thumb
 
 /*
- * SNOWSKY ECHO MINI V3.0.0 -- Seamless Gapless Playback Engine v3 (0327)
+ * SNOWSKY ECHO V3.0.0 -- Seamless Gapless Playback Engine v3 (0327)
  * Deployed to unused overlay Mod 35 @ 0x03092300 (IRAM 0x03092300..0x03092EFF).
  *
  * Key features in v3 (0327):

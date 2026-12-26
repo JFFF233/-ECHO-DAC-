@@ -2,7 +2,7 @@
 .thumb
 
 /*
- * SNOWSKY ECHO MINI V3.0.0 -- Zero-Interrupt CUE Seamless Engine (0328)
+ * SNOWSKY ECHO V3.x -- Zero-Interrupt CUE Seamless Engine (0328+)
  * Deployed to unused overlay Mod 35 @ 0x03092300.
  *
  * Architecture:
